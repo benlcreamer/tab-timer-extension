@@ -1,8 +1,8 @@
 // On-ball actions: assisted pass targeting, kicks, shots, headers, tackles.
 // Every function takes the Match `m` as first argument and mutates it.
 
-import { PITCH, PHYS, ANIM } from '../constants.js';
-import { clamp, angDiff, normAng, gauss } from '../util.js';
+import { PITCH, PHYS, ANIM, BTN, CHARGE_FULL } from '../constants.js';
+import { clamp, angDiff, normAng, gauss, segDist } from '../util.js';
 import { groundSpeedFor, groundTimeFor, airSpeedFor, airTimeFor, launchVz } from './physics.js';
 
 const { HL, HW, GOAL_HW } = PITCH;
@@ -36,8 +36,44 @@ function clampToPitch(pt, margin = 1.2) {
 // Assisted target selection. Short passes (✕) have no gauge: the teammate most in line with the
 // stick wins, nearer ones slightly preferred. Lobbed and through balls use the gauge to choose
 // between near and far targets in that direction.
+// Short pass (✕): teammates in the stick direction, nearest first. A tap goes to the first; the
+// longer ✕ is held, the further down the list it goes (one step at each of these hold times, in
+// seconds). Shared with the client, which marks the chosen receiver while ✕ is held.
+export const PASS_RANK_AT = [0.2, 0.42, 0.65];
+export function passRank(holdSec) {
+  let r = 0;
+  for (const t of PASS_RANK_AT) if (holdSec >= t) r++;
+  return r;
+}
+// players: [{ id, team, x, y, down, gk }]
+export function passCandidates(players, passer, ang) {
+  for (const cone of [0.8, 1.35]) {
+    const list = [];
+    for (const q of players) {
+      if (q.team !== passer.team || q.id === passer.id || q.down) continue;
+      const dx = q.x - passer.x, dy = q.y - passer.y;
+      const d = Math.hypot(dx, dy);
+      if (d < 2.5) continue;
+      const a = Math.abs(angDiff(ang, Math.atan2(dy, dx)));
+      if (a > cone) continue;
+      list.push({ q, key: d * (1 + a * 0.5) + (q.gk ? 30 : 0) });
+    }
+    if (list.length) return list.sort((u, v) => u.key - v.key).map((e) => e.q);
+  }
+  return [];
+}
+export const passAngle = (face, dx, dy) => (Math.hypot(dx, dy) > 0.25 ? Math.atan2(dy, dx) : face);
+
+function passByRank(m, p, ang, power) {
+  const list = passCandidates(m.players.map((q) => ({ id: q.id, team: q.team, x: q.x, y: q.y, down: q.state === 'down', gk: q.role === 'GK' })), p, ang);
+  if (!list.length) return null;
+  const rank = passRank(power * CHARGE_FULL[BTN.PASS]);
+  return m.players[list[Math.min(rank, list.length - 1)].id];
+}
+
 export function selectMate(m, p, ang, power, mode) {
-  const pref = mode === 'lob' ? 16 + power * 42 : mode === 'through' ? 8 + power * 30 : 13;
+  // Through balls: the stick picks the runner (power only sets how far ahead of him it goes).
+  const pref = mode === 'lob' ? 16 + power * 42 : mode === 'through' ? 18 : 13;
   const T = m.teams[p.team];
   let best = null, bestScore = Infinity;
   for (const cone of [0.8, 1.35]) {
@@ -76,7 +112,8 @@ export function startKick(m, p, type, power, dx, dy, opts = {}) {
     const mode = type === 'lob' ? 'lob' : type;
     if (type === 'lob' && isCrossPosition(m, p)) plan.type = 'cross';
     else {
-      const mate = opts.mate != null ? m.players[opts.mate] : selectMate(m, p, ang, power, mode);
+      const mate = opts.mate != null ? m.players[opts.mate]
+        : type === 'pass' ? passByRank(m, p, ang, power) : selectMate(m, p, ang, power, mode);
       if (mate) plan.mate = mate.id;
     }
   }
@@ -129,11 +166,18 @@ export function executeKick(m, p, plan) {
   let tx, ty;
 
   if (plan.type === 'through') {
-    // Ball into space ahead of the runner, bent toward the direction pressed.
+    // Into space goal-side of the runner, for him to run onto: mostly straight at the opposition
+    // goal line, angled a little toward goal and the stick. The gauge sets how far ahead of him
+    // it goes, from about 3 m (into his stride) to 18 m (a race in behind).
     const anchor = mate || { x: sx + Math.cos(plan.ang) * 14, y: sy + Math.sin(plan.ang) * 14, vx: 0, vy: 0 };
-    let rx = T.dir * 0.75 + Math.cos(plan.ang) * 0.55, ry = Math.sin(plan.ang) * 0.55 - anchor.y * 0.006;
+    const gx = T.dir * HL - anchor.x, gy = clamp(-anchor.y, -GOAL_HW * 3, GOAL_HW * 3);
+    const gl = Math.hypot(gx, gy) || 1;
+    let rx = T.dir * 1.0 + (gx / gl) * 0.6 + Math.cos(plan.ang) * 0.25;
+    let ry = (gy / gl) * 0.6 + Math.sin(plan.ang) * 0.25;
     const rl = Math.hypot(rx, ry) || 1; rx /= rl; ry /= rl;
-    const lead = 4 + plan.power * 13;
+    let lead = 3 + plan.power * 15;
+    const room = (T.dir * HL - 3 - anchor.x) * T.dir; // don't play it out over the goal line
+    if (rx * T.dir > 0.1) lead = Math.max(1.5, Math.min(lead, room / (rx * T.dir)));
     const pt = clampToPitch({ x: anchor.x + rx * lead, y: anchor.y + ry * lead }, 2);
     tx = pt.x; ty = pt.y;
     const d = Math.hypot(tx - sx, ty - sy);
@@ -295,7 +339,7 @@ export function header(m, p, intent) {
     m.lastShot = { team: p.team, by: p.id, onTarget: Math.abs(aimY) < GOAL_HW && h < PITCH.GOAL_H };
     return;
   }
-  if (intent == null && ownGoalDist < 30) {
+  if (intent === 'clear' || (intent == null && ownGoalDist < 30)) {
     // Clearance: up and away from goal, angled wide.
     const a = Math.atan2((Math.sign(p.y) || 1) * 0.6 + gauss(m.rand) * 0.4, T.dir);
     const s = 13 + p.a.phy * 0.05;
@@ -318,24 +362,38 @@ export function header(m, p, intent) {
 
 // Standing tackle. Success depends on defending vs dribbling, how far the ball is from the
 // carrier's feet (mid-touch is the moment to nick it) and the angle of approach.
+// Coming through the man to get at the ball: behind him (by his facing) with his body in the way
+// of the ball. A poke from the side-rear, where the line to the ball misses him, is fair.
+export function tackleFromBehind(m, d, c) {
+  const b = m.ball;
+  const vx = d.x - c.x, vy = d.y - c.y;
+  const front = (Math.cos(c.face) * vx + Math.sin(c.face) * vy) / (Math.hypot(vx, vy) || 1);
+  return front < -0.35 && segDist(c.x, c.y, d.x, d.y, b.x, b.y).d < 0.38;
+}
+
 export function tryTackle(m, d, c) {
   if (d.tackleCd > 0 || d.state !== 'normal' || c.state !== 'normal') return false;
   const b = m.ball;
   if (b.owner !== c.id || b.hands) return false;
-  const reach = d.role === 'GK' ? 1.4 : 1.15;
-  if (Math.hypot(b.x - d.x, b.y - d.y) > reach) return false;
-  d.tackleCd = 0.6;
+  const reach = d.role === 'GK' ? 1.5 : 1.6;
+  const dist = Math.hypot(b.x - d.x, b.y - d.y);
+  if (dist > reach) return false;
+  d.tackleCd = 0.45;
   d.anim = ANIM.TACKLE; d.animT = 0.3;
   const vx = d.x - c.x, vy = d.y - c.y;
   const vl = Math.hypot(vx, vy) || 1;
   const front = (Math.cos(c.face) * vx + Math.sin(c.face) * vy) / vl;
   const loose = clamp(c.touchExt / 0.45, 0, 1);
   const defSkill = d.role === 'GK' ? d.a.gk : d.a.def;
-  let p = 0.3 + (defSkill - c.a.dri) * 0.008 + loose * 0.3 + (front > 0.3 ? 0.08 : 0) + m.tackleBonus(d.team);
+  const behind = tackleFromBehind(m, d, c);
+  let p = 0.34 + (defSkill - c.a.dri) * 0.008 + loose * 0.3 + (front > 0.3 ? 0.08 : 0) + m.tackleBonus(d.team);
   if (c.sprintT > 0.3) p += 0.05;
+  if (behind) p -= 0.1;
+  p *= 1 - clamp(dist - 1.0, 0, 0.6) * 0.6; // stretching for it
   p = clamp(p, 0.08, 0.85);
-  if (front < -0.45 && m.rand() < 0.35) { m.foul(d, c); return true; }
-  if (m.rand() < p) {
+  const won = m.rand() < p;
+  if (behind && m.rand() < (won ? 0.1 : 0.3)) { m.foul(d, c); return true; }
+  if (won) {
     m.teams[d.team].stats.tackles++;
     c.slowT = 0.5;
     if (m.rand() < 0.5) {
@@ -344,11 +402,12 @@ export function tryTackle(m, d, c) {
       const a = Math.atan2(b.y - c.y, b.x - c.x) * 0.3 + Math.atan2(b.y - d.y, b.x - d.x) * 0.7 + gauss(m.rand) * 0.5;
       const s = 4 + m.rand() * 3;
       m.releaseBall(d, Math.cos(a) * s, Math.sin(a) * s, 0);
+      c.kickCd = Math.max(c.kickCd, 0.45);
     }
     m.emit('tackle');
     return true;
   }
-  d.slowT = 0.4;
+  d.slowT = 0.2;
   return false;
 }
 
@@ -368,7 +427,16 @@ export function slideContact(m, p) {
   if (p.slideHit) return;
   const b = m.ball;
   const fx = p.x + Math.cos(p.face) * 0.85, fy = p.y + Math.sin(p.face) * 0.85;
-  const ballNear = Math.hypot(b.x - fx, b.y - fy) < 0.75 && b.z < 0.6;
+  // The ball counts as won anywhere along the outstretched leg, not just at the boot.
+  const tx = p.x + Math.cos(p.face) * 1.2, ty = p.y + Math.sin(p.face) * 1.2;
+  const leg = segDist(b.x, b.y, p.x, p.y, tx, ty);
+  let ballNear = leg.d < 0.55 && leg.t > 0.2 && b.z < 0.6;
+  if (!ballNear && b.owner >= 0 && leg.d < 0.9 && leg.t > 0.2 && b.z < 0.6) {
+    // Head-on, the ball is between the slider and the man: a block counts as winning it.
+    const c = m.players[b.owner];
+    const front = (Math.cos(c.face) * (p.x - c.x) + Math.sin(c.face) * (p.y - c.y)) / (Math.hypot(p.x - c.x, p.y - c.y) || 1);
+    if (front > 0.3) ballNear = true;
+  }
   if (b.owner < 0) {
     if (ballNear) {
       p.slideHit = true;
@@ -381,7 +449,7 @@ export function slideContact(m, p) {
   }
   const c = m.players[b.owner];
   if (c.team === p.team || b.hands) return;
-  const bodyHit = Math.hypot(c.x - p.x, c.y - p.y) < 0.95 || Math.hypot(c.x - fx, c.y - fy) < 0.6;
+  const bodyHit = Math.hypot(c.x - p.x, c.y - p.y) < 0.85 || Math.hypot(c.x - fx, c.y - fy) < 0.5;
   if (ballNear) {
     p.slideHit = true;
     // Won the ball cleanly, but take the man as well sometimes.
@@ -392,13 +460,14 @@ export function slideContact(m, p) {
     const s = 5 + m.rand() * 4;
     c.slowT = 0.6;
     m.releaseBall(p, Math.cos(a) * s, Math.sin(a) * s, 0.4);
+    c.kickCd = Math.max(c.kickCd, 0.5); // knocked off it: no instant recovery
     m.teams[p.team].stats.tackles++;
     m.emit('tackle');
   } else if (bodyHit) {
     p.slideHit = true;
     const vx = p.x - c.x, vy = p.y - c.y;
     const front = (Math.cos(c.face) * vx + Math.sin(c.face) * vy) / (Math.hypot(vx, vy) || 1);
-    const pf = front < -0.4 ? 0.95 : front < 0.3 ? 0.75 : 0.55;
+    const pf = front < -0.4 ? 0.95 : front < 0.3 ? 0.7 : 0.45;
     if (m.rand() < pf) m.foul(p, c);
   }
 }

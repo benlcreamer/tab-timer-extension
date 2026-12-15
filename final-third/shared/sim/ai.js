@@ -44,6 +44,16 @@ function rawShapeFx(T, p, inPoss) {
   return fx;
 }
 
+// Height of the back four (team frame, 0 = own goal line). It steps up with the ball: about 12 m
+// from goal with the ball 21 m out, 31 m with the ball on halfway, 42 m with the ball deep in the
+// opposition half. In possession it sits higher and the full-backs push on.
+export function defLineFx(T, inPoss) {
+  const b = T.ballFx;
+  const press = (T.style ? T.style.press : 0.5) - 0.5;
+  if (inPoss) return clamp(0.2 + (b - 0.3) * 0.65 + press * 0.04, 0.15, 0.56);
+  return clamp(0.11 + (b - 0.2) * 0.6 + press * 0.05, 0.07, 0.42);
+}
+
 function offsideLine(m, T) {
   const O = m.teams[1 - T.index];
   const xs = O.players.map((id) => toFx(T, m.players[id].x)).sort((a, b) => b - a);
@@ -57,12 +67,7 @@ export function prepare(m) {
     T.ballFx = toFx(T, b.x);
     T.ballFy = toFy(T, b.y);
     T.offLine = offsideLine(m, T);
-    let s = 0, n = 0;
-    for (const id of T.players) {
-      const p = m.players[id];
-      if (p.role === 'DEF') { s += rawShapeFx(T, p, T.inPoss); n++; }
-    }
-    T.defLine = n ? s / n : 0.2;
+    T.defLine = defLineFx(T, T.inPoss);
     T.marks = null;
   }
   m.chaser = [-1, -1]; m.chaseT = [99, 99]; m.chasePt = [null, null];
@@ -143,7 +148,8 @@ export function shapeTarget(m, p) {
   let fx = rawShapeFx(T, p, inPoss);
   let fy = p.home.fy * (inPoss ? 0.97 : 0.72) + T.ballFy * (inPoss ? 0.12 : 0.3);
   if (p.role === 'DEF') {
-    fx = lerp(fx, T.defLine, 0.65);
+    // Full-backs a little higher than centre-backs; the line itself comes from defLineFx.
+    fx = T.defLine + (p.home.fx - 0.195) * (inPoss ? 1.6 : 0.6);
     if (!inPoss) fx = Math.min(fx, T.ballFx - 0.035);
     if (inPoss && (p.pos === 'LB' || p.pos === 'RB') && T.ballFx > 0.55) fx += 0.1 * (0.5 + T.style.press * 0.5);
     fx = Math.max(fx, 0.055);
@@ -170,11 +176,26 @@ export function receive(m, p) {
   p.sprint = sp > jogSpeed(p);
 }
 
+function attackPoint(m, p) {
+  const reach = 1.85 + p.a.phy * 0.008, v = sprintSpeed(p);
+  let down = false, prevZ = m.ball.z;
+  for (const s of m.ballPath) {
+    if (s.z < prevZ - 1e-4) down = true;
+    prevZ = s.z;
+    if (!down || s.z > reach) continue;
+    if (Math.hypot(s.x - p.x, s.y - p.y) - 0.5 <= v * Math.max(0, s.t - 0.1)) return s;
+  }
+  return null;
+}
+
 export function offBall(m, p) {
   const b = m.ball;
   const T = m.teams[p.team];
   if (b.owner < 0 && m.recv && m.recv.id === p.id && m.recv.pt) { receive(m, p); return; }
   if (b.owner < 0) {
+    // Attack a cross aimed at you: the earliest point on its way down you can get your head to.
+    const apt = m.crossFlight && m.crossFlight.team === p.team && b.receiver === p.id ? attackPoint(m, p) : null;
+    if (apt) { seek(p, apt.x, apt.y, { sprint: Math.hypot(apt.x - p.x, apt.y - p.y) > 0.8, arrive: true }); return; }
     if (p.runTo && p.runTo.t > 0 && b.receiver === p.id && m.chaser[p.team] !== p.id) {
       seek(p, p.runTo.x, p.runTo.y, { sprint: true, arrive: false });
       return;
@@ -182,6 +203,16 @@ export function offBall(m, p) {
     if (m.chaser[p.team] === p.id && m.chasePt[p.team]) {
       const pt = m.chasePt[p.team];
       seek(p, pt.x, pt.y, { sprint: Math.hypot(pt.x - p.x, pt.y - p.y) > 2.5, arrive: false });
+      return;
+    }
+    // Cross coming in: stay goal-side of the man you were marking when it was hit.
+    const cf = m.crossFlight;
+    const markId = cf && cf.team !== p.team && cf.marks ? cf.marks.get(p.id) : null;
+    if (markId != null) {
+      const q = m.players[markId];
+      const gx = -T.dir * HL, vx = gx - q.x, vy = -q.y, l = Math.hypot(vx, vy) || 1;
+      const tx = q.x + q.vx * 0.25 + (vx / l) * 1.0, ty = q.y + q.vy * 0.25 + (vy / l) * 1.0;
+      seek(p, tx, ty, { sprint: Math.hypot(tx - p.x, ty - p.y) > 1.5 });
       return;
     }
     const t = shapeTarget(m, p);
@@ -298,20 +329,29 @@ function dribbleAngle(m, p) {
   const fx = toFx(T, p.x);
   let gx = T.dir * HL - p.x, gy = -p.y * (fx > 0.68 ? 1 : 0.25);
   const gl = Math.hypot(gx, gy) || 1; gx /= gl; gy /= gl;
-  let ax = 0, ay = 0;
+  // Men ahead are gone round, not run away from: the push is sideways (away from the side he's
+  // on) with only a little check in pace, so a dribbler veers past a defender instead of turning
+  // back from him.
+  const nx = -gy, ny = gx; // left of the line to goal
+  let lat = 0, slow = 0;
   for (const id of O.players) {
     const o = m.players[id];
     const dx = o.x - p.x, dy = o.y - p.y;
     const d = Math.hypot(dx, dy);
     if (d > 8 || d < 0.01) continue;
     const front = (dx * gx + dy * gy) / d;
-    if (front < -0.3) continue;
+    if (front < 0.2) continue; // nobody alongside or behind
     const w = ((8 - d) / 8) * (1 + front);
-    ax -= (dx / d) * w; ay -= (dy / d) * w;
+    const side = dx * nx + dy * ny;
+    const away = Math.abs(side) > 0.3 ? -Math.sign(side) : (p.y * ny > 0 ? -1 : 1); // straight ahead: go infield
+    lat += away * w * (1 - Math.min(1, Math.abs(side) / 3) * 0.5);
+    slow += w * 0.25;
   }
+  let ax = gx * Math.max(0.35, 1 - slow) + nx * lat * 1.2;
+  let ay = gy * Math.max(0.35, 1 - slow) + ny * lat * 1.2;
   if (Math.abs(p.y) > HW - 6) ay -= Math.sign(p.y) * (Math.abs(p.y) - (HW - 6)) * 0.35;
   if (Math.abs(p.x) > HL - 3) ax -= Math.sign(p.x) * 0.8;
-  return Math.atan2(gy + ay * 1.2, gx + ax * 1.2);
+  return Math.atan2(ay, ax);
 }
 
 function laneRisk(m, p, tx, ty) {

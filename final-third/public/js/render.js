@@ -384,6 +384,7 @@ export class Renderer {
       if (id == null || id < 0) continue;
       this.drawCursor(s, id, t, ui);
     }
+    if (ui.passTarget >= 0) this.drawPassTarget(s, ui.passTarget, CURSOR_COL[ui.mySeat]);
   }
 
   // Four faint shadows, one from each floodlight pylon, plus a darker contact patch under the feet.
@@ -547,6 +548,23 @@ export class Renderer {
       ctx.fillStyle = grad;
       ctx.fillRect(gx, gy, w * pw, h);
     }
+  }
+
+  // Who the pass will go to while ✕ is held: a ring at his feet and a small chevron.
+  drawPassTarget(s, id, col) {
+    const ctx = this.ctx;
+    const p = s.players[id];
+    const f = this.P(p.x, p.y, 0), top = this.P(p.x, p.y, 2.15);
+    const pulse = 0.85 + 0.15 * Math.sin((this.time || 0) * 12);
+    ctx.save();
+    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.setLineDash([4, 3]);
+    ctx.beginPath(); ctx.ellipse(f.x, f.y, f.s * 0.6 * pulse, f.s * 0.22 * pulse, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+    const sz = clamp(top.s * 0.2, 4, 8);
+    ctx.fillStyle = '#fff'; ctx.strokeStyle = col; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(top.x, top.y); ctx.lineTo(top.x - sz, top.y - sz); ctx.lineTo(top.x + sz, top.y - sz); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
   }
 
   drawBall(s) {

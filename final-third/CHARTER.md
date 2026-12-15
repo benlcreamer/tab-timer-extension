@@ -12,11 +12,16 @@ The target is the **feel of the controls and the shape of the match**, not a cop
 |---|---|---|
 | Button scheme (✕ pass, ○ lob/cross, □ shoot, △ through, L1 switch, R1 sprint) | **Matched** | Same roles, keyboard and gamepad |
 | Defending on the same buttons (✕ press, □ teammate pressure, ○ slide, △ keeper rush) | **Matched** | |
-| Short pass is a tap with no gauge; gauge on shot, through ball and lob | **Matched** | Pass pace is set from the distance; the gauge sets distance or height for the others |
-| Assisted pass targeting | **Approximated** | Direction cone, nearer mates preferred; not PES's exact assist curves |
-| Receiver locked onto the pass | **Matched** | The intended receiver moves to meet the ball (sprints onto through balls); your stick can nudge his run but not drag him off it |
+| Short pass has no gauge; gauge on shot, through ball and lob | **Matched** | A tap passes to the nearest teammate in the stick's direction; holding ✕ longer steps out to the next one (at 0.2 s, 0.42 s and 0.65 s), and a marker shows who it will go to. Pass pace is set from the distance |
+| Assisted pass targeting | **Approximated** | Direction cone (tight first, then wider), ranked by distance; not PES's exact assist curves |
+| Receiver locked onto the pass | **Matched** | The intended receiver moves to meet the ball; your stick can nudge his run but not drag him off it |
+| Through balls into space | **Approximated** | Played goal-side of the runner, 3–18 m ahead depending on the gauge (capped before the goal line); he runs onto it rather than checking back. Measured: collected about 1 m, 8–9 m and 13 m further upfield at no, half and full gauge |
 | Automatic goalkeeper | **Matched** | Positions, narrows the angle, comes for through balls, sweeps, saves and parries, distributes; △ still sends him out |
 | Cursor follows the defence | **Matched** | Auto-switch to the best-placed defender, forced onto the interceptor or blocker when the opponent passes or shoots; a manual L1 switch holds until the next touch |
+| Pressing and tackling | **Approximated** | Holding ✕ sets an intercept course a step goal-side of the carrier and puts in a standing tackle in reach; from behind he goes round the man instead. Slides are judged along the leg, and fouls come mainly from going through the man |
+| Defending crosses | **Approximated** | On an opposition cross, control jumps to the defender who can get to where it comes down; he is driven to the first point he or the attacker can head it, goal-side, with the stick only nudging. Any button directs the header, otherwise he clears it. Other defenders stay goal-side of their men while it is in the air |
+| Loose and bouncing balls | **Approximated** | Below head height the player you control chests or cushions it rather than heading it away |
+| Back line and goal kicks | **Approximated** | The line steps up with the ball (about 20 m from goal with the ball 20–30 m out, 32 m with it 40–50 m out); at goal kicks centre-backs split wide at the box edge and nobody waits inside it |
 | First-time passes and shots (press before the ball arrives) | **Matched** | Buffered action is fired on the first touch |
 | Crosses by gauge zone (near post / spot / far post) | **Approximated** | |
 | Broadcast camera | **Approximated** | 2D canvas with real perspective projection; no 3D models |
@@ -85,12 +90,12 @@ Measured with `npm run simulate` (10 CPU-vs-CPU matches, 6 minutes, Professional
 |---|---|---|---|
 | Simulation never produces invalid state under random input | 0 failures | 0 (fuzz test, 4 seeds) | Met |
 | Same seed + inputs → same match | Identical | Identical | Met |
-| Goals per match | 2–4 | 4.4 | **Not met** (slightly high; rose from 3.8 when passes started reaching receivers more often) |
-| Pass completion (CPU) | 75–85% | 62% overall; ground passes about 82%, through balls about 50%, lobs about 70% | **Not met** overall; ground passes in range |
-| Shots on target ratio | 30–45% | 62% | **Not met**: shooters still miss too little |
+| Goals per match | 2–4 | 2.6 | Met (was 4.4; the higher back line and winnable tackles brought it down) |
+| Pass completion (CPU) | 75–85% | 62% overall (the split by pass type was not re-measured this round) | **Not met** |
+| Shots on target ratio | 30–45% | 61% (9.3 of 15.2) | **Not met**: shooters still miss too little |
 | Corners per match | 6–10 | 1.8 | **Not met** |
-| Offsides per match (CPU) | 1–4 | 0.1 | **Not met**: CPU rarely plays offside passes, and its runners rarely stray |
-| Control behaviour (pass without gauge, receiver lock, auto-switch, automatic keeper) | Covered by tests | 8 tests in `test/control.test.js`; 7 of them fail on the previous version | Met |
+| Offsides per match (CPU) | 1–4 | 0.7 | **Not met**: CPU rarely plays offside passes, and its runners rarely stray |
+| Control behaviour (pass targeting by hold, receiver lock, through-ball lead, pressing, bouncing-ball control, cross lock, back line, goal-kick shape, auto-switch, automatic keeper) | Covered by tests | 14 tests in `test/control.test.js`; the 6 added in the latest round all fail on the previous version | Met |
 | Online: two browsers can play, reconnect, third player refused | Works | Works (automated + manual browser test) | Met locally; **not yet tested over the internet** |
 | Runs in a current browser with no console errors | Yes | Yes (headless Chromium, desktop and emulated phones) | Met; real Firefox/Safari and real phones **untested** |
 | Frame cost of the renderer | Under 16 ms | 9 ms at 1280×720 in software-rendered headless Chromium (was 6.6 ms before the new figures and pitch); GPU-accelerated browsers not measured | Met on that test; slower machines untested |

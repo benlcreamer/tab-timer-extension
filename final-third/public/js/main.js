@@ -1,5 +1,6 @@
 // App controller: menus, the local (vs CPU) loop, and the online loop.
-import { DT, PHASE, BTN, MATCH_MINUTES, DIFFICULTY } from '../shared/constants.js';
+import { DT, PHASE, BTN, ANIM, MATCH_MINUTES, DIFFICULTY } from '../shared/constants.js';
+import { passCandidates, passRank, passAngle } from '../shared/sim/actions.js';
 import { LEAGUES, getTeam } from '../shared/teams.js';
 import { Match } from '../shared/sim/match.js';
 import { encodeSnapshot, decodeSnapshot } from '../shared/protocol.js';
@@ -126,6 +127,20 @@ function gaugeAllowed(s, seat) {
   return s.owner < 0 && s.receiver === c;
 }
 
+// While ✕ is held with the ball, the teammate the pass will go to (same rule as the simulation:
+// nearest in the stick direction on a tap, one further along for each step of hold time).
+function passTarget(s, seat, setup, inp, now) {
+  const c = s.cursors[seat];
+  if (c < 0 || s.owner !== c || !input.held[BTN.PASS]) return -1;
+  const me = s.players[c];
+  const list = passCandidates(s.players.map((p, i) => ({
+    id: i, team: i < 11 ? 0 : 1, x: p.x, y: p.y, down: p.anim === ANIM.DOWN,
+    gk: setup.teams[i < 11 ? 0 : 1].players[i % 11].pos === 'GK',
+  })), { id: c, team: c < 11 ? 0 : 1, x: me.x, y: me.y }, passAngle(me.face, inp.mx, inp.my));
+  if (!list.length) return -1;
+  return list[Math.min(passRank((now - input.downAt[BTN.PASS]) / 1000), list.length - 1)].id;
+}
+
 function excitement(s) {
   return Math.max(0, (Math.abs(s.ball.x) - 25) / 27);
 }
@@ -170,6 +185,7 @@ class LocalGame {
     renderer.frame(view, dt, {
       mySeat: 0, humans: [true, false], snapCamera: this.snapCam,
       gauge: gaugeAllowed(view, 0) ? input.gauge(now) : null,
+      passTarget: passTarget(view, 0, this.setup, inp, now),
       hint: restartHint(view, 0), status: this.opts.diffLabel,
     });
     this.snapCam = false;
@@ -232,6 +248,7 @@ class OnlineGame {
     renderer.frame(view, dt, {
       mySeat: this.seat, humans: [true, true], snapCamera: this.snapCam,
       gauge: gaugeAllowed(view, this.seat) ? input.gauge(now) : null,
+      passTarget: passTarget(view, this.seat, this.setup, inp, now),
       hint: this.peerAway ? 'Opponent disconnected — match paused while they reconnect' : restartHint(view, this.seat),
       status: `Online · ${Math.round(net.rtt)} ms · you are ${this.seat === 0 ? 'blue' : 'red'} cursor`,
     });

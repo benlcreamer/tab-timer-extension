@@ -136,7 +136,7 @@ export function controlsHelp(layoutId) {
   const mv = layoutId === 'arrows' ? 'Arrow keys' : 'W A S D';
   return [
     ['Move', mv, 'Left stick'],
-    ['Short pass (tap)  ·  Pressure', k(BTN.PASS), '✕'],
+    ['Pass: tap = nearest, hold = further  ·  Pressure', k(BTN.PASS), '✕'],
     ['Lofted pass / Cross  ·  Slide tackle', k(BTN.LOB), '○'],
     ['Shoot (hold for power)  ·  Teammate pressure', k(BTN.SHOOT), '□'],
     ['Through ball  ·  Keeper rush', k(BTN.THROUGH), '△'],

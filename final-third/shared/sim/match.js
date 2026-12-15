@@ -4,7 +4,7 @@
 import { DT, PITCH, PHYS, BTN, PHASE, ANIM } from '../constants.js';
 import { clamp, angDiff, turnToward, mulberry32, segDist } from '../util.js';
 import { getTeam, resolveKits } from '../teams.js';
-import { FORMATIONS } from './formations.js';
+import { FORMATIONS, isWide } from './formations.js';
 import { stepBall, predictPath } from './physics.js';
 import * as act from './actions.js';
 import * as ai from './ai.js';
@@ -65,6 +65,7 @@ export class Match {
     this.possTeam = 0;
     this.touchSeq = 0;
     this.recv = null; // the teammate a pass is locked onto (see updateReceiver)
+    this.crossFlight = null; // a cross in the air: who crossed it, the defenders' marks, the locked defender
     this.offside = null;
     this.lastPass = null;
     this.lastShot = null;
@@ -149,6 +150,8 @@ export class Match {
     this.ballPath = b.owner < 0 ? predictPath(b, 2.5, 3) : [];
     ai.prepare(this);
     this.updateReceiver();
+    const cf = this.crossFlight;
+    if (cf && (b.owner >= 0 || this.touchSeq !== cf.seq)) this.crossFlight = null;
     for (const p of this.players) p.humanCtl = false;
     for (let t = 0; t < 2; t++) if (this.teams[t].human) { this.autoCursor(t); this.applyHuman(t, inputs[t]); }
     if (this.phase !== PHASE.PLAY) return; // a human action (e.g. foul) stopped play
@@ -210,15 +213,16 @@ export class Match {
       }
       if (defending) {
         if (btn === BTN.LOB && kind === 0 && c.state === 'normal') {
-          act.startSlide(this, c, Math.hypot(inp.mx, inp.my) > 0.25 ? Math.atan2(inp.my, inp.mx) : c.face);
+          act.startSlide(this, c, this.slideAngle(c, inp));
         }
         continue;
       }
       if (b.owner < 0) {
-        const incoming = b.receiver === c.id || this.chaser[t] === c.id || Math.hypot(b.x - c.x, b.y - c.y) < 3.5;
-        if (kind === 1 && incoming) c.buffer = { type: KICK_TYPES[btn], power, dx: inp.mx, dy: inp.my, ttl: 1.2 };
+        const locked = this.crossLocked(t, c);
+        const incoming = locked || b.receiver === c.id || this.chaser[t] === c.id || Math.hypot(b.x - c.x, b.y - c.y) < 3.5;
+        if (kind === 1 && incoming) c.buffer = { type: KICK_TYPES[btn], power, dx: inp.mx, dy: inp.my, ttl: locked ? 2.2 : 1.2 };
         else if (kind === 0 && btn === BTN.LOB && !incoming && this.possTeam !== t && c.state === 'normal') {
-          act.startSlide(this, c, Math.hypot(inp.mx, inp.my) > 0.25 ? Math.atan2(inp.my, inp.mx) : c.face);
+          act.startSlide(this, c, this.slideAngle(c, inp));
         }
       }
     }
@@ -236,10 +240,16 @@ export class Match {
     const speed = sprint ? ai.sprintSpeed(c) : ai.jogSpeed(c);
 
     if (T.pressHeld && owner && owner.team !== t) {
-      const d = Math.hypot(b.x - c.x, b.y - c.y);
-      ai.seek(c, b.x + owner.vx * 0.2, b.y + owner.vy * 0.2, { sprint: sprint || d > 4, arrive: false });
-      if (ml > 0.2) { c.dvx = c.dvx * 0.6 + mx * speed * 0.4; c.dvy = c.dvy * 0.6 + my * speed * 0.4; }
-      if (d < 1.25) act.tryTackle(this, c, owner);
+      this.humanPress(T, c, owner, sprint, ml > 0.2 ? [mx * speed, my * speed] : null);
+      return;
+    }
+    // Opposition cross: the defender you were switched to runs to where it comes down, goal-side
+    // of the man it's aimed at; the stick only nudges him. Press a button to direct the header.
+    if (b.owner < 0 && this.crossLocked(t, c)) {
+      const s = this.crossSpot(t, c);
+      const d = Math.hypot(s.x - c.x, s.y - c.y);
+      ai.seek(c, s.x, s.y, { sprint: d > 1.2, arrive: true });
+      if (ml > 0.2) { c.dvx = c.dvx * 0.7 + mx * speed * 0.3; c.dvy = c.dvy * 0.7 + my * speed * 0.3; }
       return;
     }
     // Locked receiver: he comes to meet the pass whatever the stick says; the stick only nudges
@@ -253,6 +263,128 @@ export class Match {
     if (ml < 0.15 && b.owner < 0 && (b.receiver === c.id || (c.runTo && c.runTo.t > 0))) { c.humanCtl = false; return; }
     c.dvx = mx * speed; c.dvy = my * speed;
     c.sprint = sprint && ml > 0.2;
+  }
+
+  // Hold ✕ when defending: close the carrier down at the point where you can meet him, a step
+  // goal-side of the ball, sprinting when there's ground to make up, and put in a standing tackle
+  // automatically once the ball is within reach.
+  humanPress(T, c, owner, sprint, stick) {
+    const b = this.ball;
+    const d = Math.hypot(b.x - c.x, b.y - c.y);
+    const vmax = ai.sprintSpeed(c);
+    let ti = 0;
+    for (let k = 0; k < 3; k++) {
+      const px = b.x + owner.vx * ti, py = b.y + owner.vy * ti;
+      ti = Math.min(1, Math.hypot(px - c.x, py - c.y) / vmax);
+    }
+    let tx = b.x + owner.vx * ti, ty = b.y + owner.vy * ti;
+    if (d > 1.4) {
+      const gx = -T.dir * HL - tx, gy = -ty * 0.4;
+      const gl = Math.hypot(gx, gy) || 1;
+      tx += (gx / gl) * 0.7; ty += (gy / gl) * 0.7;
+    }
+    const behind = act.tackleFromBehind(this, c, owner);
+    if (behind) {
+      // Behind him: sprint round to his side rather than go through the man.
+      const s = Math.sign((c.x - owner.x) * -Math.sin(owner.face) + (c.y - owner.y) * Math.cos(owner.face)) || 1;
+      tx = owner.x + owner.vx * 0.2 - Math.sin(owner.face) * s * 0.9; ty = owner.y + owner.vy * 0.2 + Math.cos(owner.face) * s * 0.9;
+    }
+    ai.seek(c, tx, ty, { sprint: sprint || behind || d > 2, arrive: false });
+    if (stick && !behind) { c.dvx = c.dvx * 0.8 + stick[0] * 0.2; c.dvy = c.dvy * 0.8 + stick[1] * 0.2; }
+    if (d < 2.4 && !behind) {
+      // Close: no faster than his pace plus a little, so you close the last metre without overrunning.
+      const cap = Math.max(ai.jogSpeed(c) * 0.8, Math.hypot(owner.vx, owner.vy) + 1.5);
+      const vl = Math.hypot(c.dvx, c.dvy);
+      if (vl > cap) { c.dvx *= cap / vl; c.dvy *= cap / vl; }
+    }
+    if (d < 1.6 && !act.tackleFromBehind(this, c, owner)) act.tryTackle(this, c, owner);
+  }
+
+  crossLocked(t, c) {
+    const cf = this.crossFlight;
+    return !!cf && cf.team !== t && cf.lock === c.id && this.teams[t].cursor === c.id;
+  }
+
+  // Where a cross comes down: the first point on its way down (below head height) along the
+  // predicted path, or where it was aimed if the path doesn't drop that far in time.
+  crossLanding() {
+    const cf = this.crossFlight;
+    let down = false, prevZ = this.ball.z;
+    for (const s of this.ballPath) {
+      if (s.z < prevZ - 1e-4) down = true;
+      prevZ = s.z;
+      if (down && s.z <= 1.85) return s;
+    }
+    return cf && cf.target ? { x: cf.target.x, y: cf.target.y, z: 0, t: 1 } : this.ball;
+  }
+
+  // The defender's spot for a cross: the earliest point on its way down that is within heading
+  // height and that either he or the attacker it's meant for can get to in time. He goes there,
+  // a touch goal-side, so he meets it first or at least challenges the man for it. If neither
+  // can, he picks up the attacker goal-side.
+  crossSpot(t, c) {
+    const T = this.teams[t];
+    const cf = this.crossFlight;
+    const gx = -T.dir * HL;
+    const reachD = 1.85 + c.a.phy * 0.008;
+    const L0 = this.crossLanding();
+    let q = cf.att >= 0 ? this.players[cf.att] : null;
+    if (!q || q.team === t) {
+      let bd = 8;
+      q = null;
+      for (const id of this.teams[cf.team].players) {
+        const a = this.players[id];
+        if (a.role === 'GK') continue;
+        const d = Math.hypot(a.x - L0.x, a.y - L0.y);
+        if (d < bd) { bd = d; q = a; }
+      }
+    }
+    const vD = ai.sprintSpeed(c), vA = q ? ai.sprintSpeed(q) : 0, reachA = q ? 1.85 + q.a.phy * 0.008 : 0;
+    let down = false, prevZ = this.ball.z, pt = null;
+    for (const s of this.ballPath) {
+      if (s.z < prevZ - 1e-4) down = true;
+      prevZ = s.z;
+      if (!down || s.z > reachD) continue;
+      const okD = Math.hypot(s.x - c.x, s.y - c.y) - 0.5 <= vD * Math.max(0, s.t - 0.1);
+      const okA = q && s.z <= reachA && Math.hypot(s.x - q.x, s.y - q.y) - 0.5 <= vA * Math.max(0, s.t - 0.1);
+      if (okD || okA) { pt = s; break; }
+    }
+    if (pt) {
+      const vx = gx - pt.x, vy = -pt.y, l = Math.hypot(vx, vy) || 1;
+      return { x: pt.x + (vx / l) * 0.3, y: pt.y + (vy / l) * 0.3 };
+    }
+    if (q) {
+      const vx = gx - q.x, vy = -q.y, l = Math.hypot(vx, vy) || 1;
+      return { x: q.x + (vx / l) * 0.9, y: q.y + (vy / l) * 0.9 };
+    }
+    return { x: L0.x, y: L0.y };
+  }
+
+  // The human team's defender for an incoming cross: whoever gets to where it comes down first,
+  // with a head start for being goal-side of it.
+  crossDefender(t) {
+    const T = this.teams[t];
+    const L = this.crossLanding();
+    let best = -1, bs = Infinity;
+    for (const id of T.players) {
+      const p = this.players[id];
+      if (p.role === 'GK' || p.state !== 'normal') continue;
+      const goalSide = (p.x - L.x) * T.dir < 0;
+      const v = Math.hypot(p.x - L.x, p.y - L.y) / ai.sprintSpeed(p) - (goalSide ? 0.25 : 0);
+      if (v < bs) { bs = v; best = id; }
+    }
+    return best;
+  }
+
+  // Slide direction: the stick (or facing), bent onto the ball if it's in range of the slide.
+  slideAngle(c, inp) {
+    const b = this.ball;
+    const base = Math.hypot(inp.mx, inp.my) > 0.25 ? Math.atan2(inp.my, inp.mx) : c.face;
+    const px = b.x + b.vx * 0.3, py = b.y + b.vy * 0.3;
+    const d = Math.hypot(px - c.x, py - c.y);
+    const toBall = Math.atan2(py - c.y, px - c.x);
+    if (d < 5.5 && Math.abs(angDiff(toBall, base)) < 1.05) return toBall;
+    return base;
   }
 
   validCursor(T) {
@@ -307,6 +439,7 @@ export class Match {
     if (b.owner >= 0) return;
     for (const T of this.teams) {
       if (!T.human || T.switchCd > 0 || T.manualSeq === this.touchSeq) continue;
+      if (this.crossLocked(T.index, this.players[T.cursor])) continue;
       const ch = this.chaser[T.index];
       if (ch < 0 || ch === T.cursor || this.players[ch].role === 'GK' || b.receiver === T.cursor) continue;
       const pt = this.chasePt[T.index];
@@ -333,15 +466,22 @@ export class Match {
       return;
     }
     const path = this.ballPath;
-    const meet = (speed) => {
+    const dir = this.teams[r.team].dir;
+    const meet = (speed, ahead) => {
       for (const s of path) {
         if (s.z > 1.7) continue;
+        if (ahead != null && (s.x - ahead) * dir < 0) continue;
         if (Math.hypot(s.x - p.x, s.y - p.y) - 0.45 <= speed * Math.max(0, s.t - 0.12)) return s;
       }
       return null;
     };
-    // Into space (through balls): run onto it at full pace. To feet: meet it at a comfortable jog.
-    const first = r.urgent ? meet(ai.sprintSpeed(p) * 0.95) : meet(ai.jogSpeed(p));
+    // Into space (through balls): run onto it at full pace, taking it goal-side of where he was
+    // when it was played rather than coming back for it. To feet: meet it at a comfortable jog.
+    if (r.urgent && r.fromX == null) r.fromX = p.x;
+    const sp = ai.sprintSpeed(p) * 0.95;
+    const first = r.urgent
+      ? (r.target && meet(sp, r.target.x - dir * 2)) || meet(sp, r.fromX + dir * 1.5) || meet(sp)
+      : meet(ai.jogSpeed(p));
     r.pt = first || meet(ai.sprintSpeed(p)) || path[path.length - 1] || { x: b.x, y: b.y, z: 0, t: 0 };
     r.sprint = r.urgent;
     this.chaser[r.team] = p.id; this.chasePt[r.team] = r.pt; this.chaseT[r.team] = r.pt.t;
@@ -358,6 +498,11 @@ export class Match {
     const ev = T.autoEvent;
     if (ev) {
       T.autoEvent = null;
+      if (ev === 'cross' && this.crossFlight) {
+        const id = this.crossDefender(t);
+        if (id >= 0) { T.cursor = id; T.switchCd = 0.6; this.crossFlight.lock = id; }
+        return;
+      }
       const id = ev === 'shot' ? this.blocker(t) : this.interceptor(t);
       if (id >= 0 && id !== T.cursor) { T.cursor = id; T.switchCd = 0.45; }
       return;
@@ -449,9 +594,11 @@ export class Match {
     if (info.noOffside) this.offside = null; else this.flagOffside(p);
     if (T.human && b.receiver >= 0) { T.cursor = b.receiver; T.switchCd = 0.4; }
     this.recv = info.kind === 'pass' && b.receiver >= 0
-      ? { id: b.receiver, team: p.team, seq: this.touchSeq, ttl: (info.eta ?? 2.5) + 1.0, pt: null, urgent: !!info.urgent } : null;
+      ? { id: b.receiver, team: p.team, seq: this.touchSeq, ttl: (info.eta ?? 2.5) + 1.0, pt: null, urgent: !!info.urgent, target: info.target || null } : null;
     const O = this.teams[1 - p.team];
-    if (O.human) O.autoEvent = info.kind === 'shot' ? 'shot' : (info.kind === 'pass' || info.kind === 'cross' || info.kind === 'header') ? 'pass' : null;
+    this.crossFlight = info.kind === 'cross'
+      ? { team: p.team, seq: this.touchSeq, att: b.receiver, target: info.target || null, marks: O.marks ? new Map(O.marks) : null, lock: -1 } : null;
+    if (O.human) O.autoEvent = info.kind === 'shot' ? 'shot' : info.kind === 'cross' ? 'cross' : (info.kind === 'pass' || info.kind === 'header') ? 'pass' : null;
     this.possTeam = p.team;
     this.emit(Math.hypot(vx, vy, vz) > 22 ? 'kickHard' : 'kick');
   }
@@ -546,6 +693,15 @@ export class Match {
       if (p.state === 'slide') {
         const k = Math.exp(-2.4 * DT);
         p.vx *= k; p.vy *= k;
+        // Early in the slide he can still bend it a little onto a ball that's close.
+        if (p.stateT > 0.5 && !p.slideHit && b.z < 0.8 && Math.hypot(b.x - p.x, b.y - p.y) < 4) {
+          const want = Math.atan2(b.y + b.vy * 0.1 - p.y, b.x + b.vx * 0.1 - p.x);
+          if (Math.abs(angDiff(want, p.face)) < 1.0) {
+            p.face = turnToward(p.face, want, 2.2 * DT);
+            const sp = Math.hypot(p.vx, p.vy);
+            p.vx = Math.cos(p.face) * sp; p.vy = Math.sin(p.face) * sp;
+          }
+        }
         p.x += p.vx * DT; p.y += p.vy * DT;
         this.clampPlayer(p);
         continue;
@@ -579,7 +735,8 @@ export class Match {
         let target = Math.min(dl, maxSp);
         if (dl > 0.2) {
           const want = Math.atan2(dvy, dvx);
-          const tr = (3.4 + p.a.dri * 0.04) * (1.35 - 0.6 * Math.min(1, sp / 8.5));
+          // Turning with the ball: sharp at walking pace, wide at a full sprint (about 3 rad/s).
+          const tr = (3.4 + p.a.dri * 0.04) * (1.35 - 0.85 * Math.min(1, sp / 8.5));
           p.face = turnToward(p.face, want, tr * DT);
           const off = Math.abs(angDiff(p.face, want));
           target *= Math.max(0.3, Math.cos(Math.min(off, 1.4)));
@@ -793,22 +950,45 @@ export class Match {
       if (d < bd) { bd = d; best = p; }
     }
     if (!best) return;
+    // Aerial duel: an opponent close enough to challenge can win it, more often the stronger he is.
+    let rival = null, rd = 1.15;
+    for (const p of this.players) {
+      if (p.team === best.team || p.state !== 'normal' || p.kickCd > 0 || p.role === 'GK') continue;
+      if (b.z > 1.9 + p.a.phy * 0.008) continue;
+      const d = Math.hypot(b.x - p.x, b.y - p.y);
+      if (d < rd) { rd = d; rival = p; }
+    }
+    if (rival) {
+      const wb = best.a.phy + 5 + (rd - bd) * 20, wr = rival.a.phy;
+      if (this.rand() * (wb + wr) > wb) best = rival;
+    }
     const T = this.teams[best.team];
     const fromMate = b.lastTeam === best.team;
     const wantsShot = best.buffer && best.buffer.type === 'shoot';
     const inOppBox = Math.abs(b.x - T.dir * HL) < PITCH.BOX_D && Math.abs(b.y) < PITCH.BOX_HW;
-    // A pass from a teammate at chest height is controlled, not headed on.
-    if (fromMate && !wantsShot && b.z < 1.75 && !(inOppBox && !best.humanCtl && b.receiver !== best.id && this.rand() < 0.5)) {
+    // Below head height a ball is chested or thighed down unless he's asked for something else: any
+    // pass from a teammate, a loose or bouncing ball for the player you control, and a loose ball
+    // for a CPU player outside his own box (inside it he heads it clear).
+    const inOwnBox = ai.inOwnBox(T, b.x, b.y);
+    const hot = Math.hypot(b.vx, b.vy) > 20;
+    const locked = this.crossLocked(best.team, best);
+    const chest = b.z < 1.75 && !best.buffer && !hot && !locked && (
+      (fromMate && !(inOppBox && !best.humanCtl && b.receiver !== best.id && this.rand() < 0.5))
+      || (!fromMate && T.human && T.cursor === best.id)
+      || (!fromMate && !inOwnBox && !this.lastShot));
+    if (chest) {
       this.controlBall(best);
       return;
     }
     if (this.checkOffsideTouch(best)) return;
     let intent = null;
     if (best.buffer) {
-      intent = wantsShot ? 'shoot'
+      const far = Math.hypot(T.dir * HL - b.x, b.y) > 28;
+      intent = wantsShot ? (far ? 'clear' : 'shoot') : best.buffer.type === 'lob' && far ? 'clear'
         : { ang: Math.hypot(best.buffer.dx, best.buffer.dy) > 0.25 ? Math.atan2(best.buffer.dy, best.buffer.dx) : best.face };
       best.buffer = null;
-    } else if (fromMate && !inOppBox) intent = 'cushion';
+    } else if (locked) intent = 'clear';
+    else if ((fromMate && !inOppBox) || (T.human && T.cursor === best.id)) intent = 'cushion'; // no button: cushion it down
     if (this.lastPass) { if (this.lastPass.team === best.team) T.stats.passesDone++; this.lastPass = null; }
     this.lastShot = null;
     this.possTeam = best.team;
@@ -853,7 +1033,7 @@ export class Match {
       p.savePlan = null; p.runT = 0; p.runTo = null; p.spot = null; p.slowT = 0; p.animT = 0; p.diveDir = 0;
     }
     b.vx = 0; b.vy = 0; b.vz = 0; b.z = 0; b.spin = 0; b.inNet = 0; b.receiver = -1; b.cross = null;
-    this.offside = null; this.lastPass = null; this.lastShot = null; this.recv = null;
+    this.offside = null; this.lastPass = null; this.lastShot = null; this.recv = null; this.crossFlight = null;
     for (const T of this.teams) T.autoEvent = null;
   }
 
@@ -905,6 +1085,16 @@ export class Match {
         taker = this.players[T.keeper];
         b.x = side * (HL - 5.5); b.y = sy * 5;
         taker.x = b.x + side * 0.8; taker.y = b.y; taker.face = Math.atan2(0, -side);
+        // Kicking team spreads out of the box: centre-backs split either side just outside it,
+        // full-backs wide and higher, midfield around 36 m, forwards from 50 m.
+        for (const p of mates) {
+          if (p.role === 'GK') continue;
+          const wide = isWide(p.pos);
+          const min = p.role === 'DEF' ? (wide ? 28 : PITCH.BOX_D + 3.5) : p.role === 'MID' ? 36 : 50;
+          if (Math.abs(p.x - side * HL) < min) p.x = side * (HL - min);
+          if (p.role === 'DEF' && !wide) p.y = (Math.sign(p.y) || (p.home.fy > 0 ? 1 : -1)) * clamp(Math.abs(p.y), 10, 15);
+          if (p.role === 'DEF' && wide) p.y = Math.sign(p.y || p.home.fy) * Math.max(Math.abs(p.y), HW - 6);
+        }
         for (const p of opps) {
           if (Math.abs(p.x) > HL - PITCH.BOX_D - 1 && Math.sign(p.x) === side) p.x = side * (HL - PITCH.BOX_D - 1.5);
           p.spot = { x: p.x, y: p.y };
