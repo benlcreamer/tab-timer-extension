@@ -11,6 +11,7 @@ import * as ai from './ai.js';
 
 const { HL, HW, GOAL_HW, GOAL_H } = PITCH;
 const R = PHYS.BALL_R;
+export const JUMP_T = 0.55, JUMP_LEAD = 0.3;
 const NEUTRAL = Object.freeze({ mx: 0, my: 0, held: 0, ev: [] });
 const KICK_TYPES = ['pass', 'lob', 'shoot', 'through'];
 
@@ -19,7 +20,7 @@ function makePlayer(id, team, idx, pd, form) {
     id, team, idx, name: pd.name, num: pd.num, pos: pd.pos, role: pd.role, a: { ...pd.a },
     home: { fx: form[1], fy: form[2] },
     x: 0, y: 0, vx: 0, vy: 0, face: 0, dvx: 0, dvy: 0, sprint: false,
-    stamina: 1, state: 'normal', stateT: 0, kickCd: 0, tackleCd: 0, slowT: 0, jumpT: 0,
+    stamina: 1, state: 'normal', stateT: 0, kickCd: 0, tackleCd: 0, slowT: 0, jumpT: 0, jumpT0: 0.45, headT: 0,
     anim: ANIM.IDLE, animT: 0, runPhase: 0, touchPhase: 0, touchExt: 0, sprintT: 0, kickKind: 0,
     pending: null, buffer: null, runTo: null, runT: 0, runTarget: null, decT: 0, possT: 0, holdT: 0,
     savePlan: null, diveDir: 0, diveH: 0, diveDur: 0, diveEl: 0, slideHit: false, humanCtl: false, dribbleSprint: false, spot: null,
@@ -108,8 +109,10 @@ export class Match {
   // --- Main step ----------------------------------------------------------------------------
   step(inputs = [null, null]) {
     this.tick++;
+    if (this.setPieceT > 0) this.setPieceT -= DT;
+    if (this.offside && (this.offside.t -= DT) <= 0) this.offside = null;
     for (const p of this.players) {
-      p.kickCd -= DT; p.tackleCd -= DT; p.slowT -= DT; p.animT -= DT; p.jumpT -= DT;
+      p.kickCd -= DT; p.tackleCd -= DT; p.slowT -= DT; p.animT -= DT; p.jumpT -= DT; if (p.headT > 0) p.headT -= DT;
       if (p.runT > 0) p.runT -= DT;
       if (p.runTo) { p.runTo.t -= DT; if (p.runTo.t <= 0) p.runTo = null; }
       if (p.buffer) { p.buffer.ttl -= DT; if (p.buffer.ttl <= 0) p.buffer = null; }
@@ -152,6 +155,7 @@ export class Match {
     this.updateReceiver();
     const cf = this.crossFlight;
     if (cf && (b.owner >= 0 || this.touchSeq !== cf.seq)) this.crossFlight = null;
+    this.anticipateJumps();
     for (const p of this.players) p.humanCtl = false;
     for (let t = 0; t < 2; t++) if (this.teams[t].human) { this.autoCursor(t); this.applyHuman(t, inputs[t]); }
     if (this.phase !== PHASE.PLAY) return; // a human action (e.g. foul) stopped play
@@ -210,7 +214,8 @@ export class Match {
         if (kind === 1) {
           let type = KICK_TYPES[btn];
           if (b.hands && type === 'shoot') type = 'lob';
-          act.startKick(this, c, type, power, inp.mx, inp.my);
+          // L1 held as you pass: one-two. He sets off forward once it's played, for a return.
+          if (act.startKick(this, c, type, power, inp.mx, inp.my) && type === 'pass' && ((held >> BTN.SWITCH) & 1) && !b.hands) c.oneTwo = 'pending';
         }
         continue;
       }
@@ -265,6 +270,18 @@ export class Match {
       ai.seek(c, s.x, s.y, { sprint: d > 1.2, arrive: true });
       if (ml > 0.2) { c.dvx = c.dvx * 0.7 + mx * speed * 0.3; c.dvy = c.dvy * 0.7 + my * speed * 0.3; }
       return;
+    }
+    // Your cross (or header) is aimed at him: he attacks the earliest point on its way down he can
+    // get his head to, whatever the stick says; the stick only nudges him. A button sets what he
+    // does with it.
+    if (b.owner < 0 && this.crossFlight && this.crossFlight.team === t && b.receiver === c.id) {
+      const apt = ai.attackPoint(this, c) || (c.runTo && c.runTo.t > 0 ? c.runTo : null);
+      if (apt) {
+        const d = Math.hypot(apt.x - c.x, apt.y - c.y);
+        ai.seek(c, apt.x, apt.y, { sprint: d > 0.8, arrive: true });
+        if (ml > 0.2) { c.dvx = c.dvx * 0.7 + mx * speed * 0.3; c.dvy = c.dvy * 0.7 + my * speed * 0.3; }
+        return;
+      }
     }
     // Locked receiver: he comes to meet the pass whatever the stick says; the stick only nudges
     // him (up to 30%), and he re-aims at the ball's path every tick so it still reaches him.
@@ -647,14 +664,22 @@ export class Match {
     this.touchSeq++;
     this.kickInfo = { tick: this.tick, team: p.team, kind: info.kind || 'kick' };
     p.kickCd = 0.3; p.pending = null; p.possT = 0;
-    p.anim = wasHands && p.role !== 'GK' ? ANIM.THROW : ANIM.KICK; p.animT = 0.3;
+    if (p.oneTwo === 'pending' && info.kind === 'pass') {
+      // One-two: a 2 s burst forward, angled a little toward goal, for the return. If it hasn't
+      // come back by then he stops and rejoins the shape.
+      const Tm = this.teams[p.team];
+      p.oneTwo = 'run'; p.runT = 2;
+      p.runTarget = { x: clamp(p.x + Tm.dir * 18, -HL + 3, HL - 3), y: p.y * 0.75 };
+    } else if (p.oneTwo) p.oneTwo = null;
+    if (p.headT > 0) { p.anim = ANIM.JUMP; p.animT = 0; } // a header keeps the jump and nod, not a kick
+    else { p.anim = wasHands && p.role !== 'GK' ? ANIM.THROW : ANIM.KICK; p.animT = 0.3; }
     p.kickKind = info.kind === 'shot' || info.kind === 'clear' ? 2 : vz > 2 ? 1 : 0; // for the animation
     const T = this.teams[p.team];
     if (info.kind === 'pass' || info.kind === 'cross') { T.stats.passes++; this.lastPass = { team: p.team }; } else this.lastPass = null;
     if (info.kind !== 'shot') this.lastShot = null;
     if (info.noOffside) this.offside = null; else this.flagOffside(p);
     if (T.human && b.receiver >= 0) { T.cursor = b.receiver; T.switchCd = 0.4; }
-    this.recv = info.kind === 'pass' && b.receiver >= 0
+    this.recv = (info.kind === 'pass' || info.kind === 'header') && b.receiver >= 0
       ? { id: b.receiver, team: p.team, seq: this.touchSeq, ttl: (info.eta ?? 2.5) + 1.0, pt: null, urgent: !!info.urgent, target: info.target || null } : null;
     const O = this.teams[1 - p.team];
     // Long balls in the air to a man (lofted passes) get the same treatment as crosses for a human
@@ -689,6 +714,7 @@ export class Match {
     b.hands = hands || (p.role === 'GK' && ai.inOwnBox(T, b.x, b.y) && b.lastTeam !== p.team);
     b.receiver = -1; b.vz = 0; b.inNet = 0; b.cross = null;
     b.lastTouch = p.id; b.lastTeam = p.team;
+    b.att = 0;
     this.touchSeq++;
     p.touchPhase = 0; p.possT = 0; p.holdT = 0; p.runTo = null; p.runT = 0;
     p.decT = 0.12 + this.rand() * 0.15;
@@ -701,6 +727,7 @@ export class Match {
     this.lastShot = null;
     this.penalty = null;
     this.possTeam = p.team;
+    this.setPieceT = 0;
     if (T.human) T.cursor = p.id;
     const O = this.teams[1 - p.team];
     const bf = p.buffer;
@@ -709,6 +736,8 @@ export class Match {
   }
 
   flagOffside(p) {
+    // Set pieces: no offside from a corner or throw-in until someone has the ball under control.
+    if (this.setPieceT > 0) { this.offside = null; return; }
     const T = this.teams[p.team];
     const O = this.teams[1 - p.team];
     const xs = O.players.map((id) => this.players[id].x * T.dir).sort((a, z) => z - a);
@@ -718,7 +747,9 @@ export class Match {
       if (id === p.id) continue;
       if (this.players[id].x * T.dir > line + 0.25) flagged.add(id);
     }
-    this.offside = flagged.size ? { team: p.team, flagged } : null;
+    // A flag lapses after 3 s: a man who was offside when it was played isn't caught out for
+    // picking up a loose ball long after.
+    this.offside = flagged.size ? { team: p.team, flagged, t: 3 } : null;
   }
 
   checkOffsideTouch(p) {
@@ -867,17 +898,36 @@ export class Match {
     if (b.owner >= 0) {
       const p = this.players[b.owner];
       const setPiece = this.phase === PHASE.RESTART || this.phase === PHASE.KICKOFF;
+      let tx = b.x, ty = b.y, tz = b.z;
       if (b.hands) {
         const throwIn = setPiece && this.restart && this.restart.type === 'throw';
-        b.x = p.x + Math.cos(p.face) * (throwIn ? 0.05 : 0.3);
-        b.y = p.y + Math.sin(p.face) * (throwIn ? 0.05 : 0.3);
-        b.z = throwIn ? 2.15 : 1.05;
+        if (p.state === 'dive') {
+          // Caught at full stretch: in his hands, out to the side he dived.
+          const air = p.diveEl < p.diveDur;
+          tx = p.x + Math.cos(p.face) * 0.3; ty = p.y + (p.diveDir || 1) * (air ? 1.0 : 0.8);
+          tz = air ? 0.35 + p.diveH * 0.6 : 0.25;
+        } else {
+          tx = p.x + Math.cos(p.face) * (throwIn ? 0.05 : 0.3);
+          ty = p.y + Math.sin(p.face) * (throwIn ? 0.05 : 0.3);
+          tz = throwIn ? 2.15 : 1.05;
+        }
       } else if (!setPiece) {
         const ext = 0.42 + p.touchExt;
-        b.x = p.x + Math.cos(p.face) * ext;
-        b.y = p.y + Math.sin(p.face) * ext;
-        b.z = 0;
+        tx = p.x + Math.cos(p.face) * ext;
+        ty = p.y + Math.sin(p.face) * ext;
+        tz = 0;
       }
+      // Just taken: the ball travels into his feet or hands over about a sixth of a second rather
+      // than jumping there: each tick it closes some of the gap, never more than 0.3 m beyond
+      // the carrier's own movement, and lands there within a quarter of a second.
+      b.att = Math.min(1, (b.att ?? 1) + DT / 0.25);
+      let k = 1;
+      if (b.att < 1 && !setPiece) {
+        const gap = Math.hypot(tx - b.x, ty - b.y, tz - b.z);
+        const cap = 0.3 + Math.hypot(p.vx, p.vy) * DT;
+        k = gap > 1e-6 ? Math.min(0.3, cap / gap) : 1;
+      }
+      b.x += (tx - b.x) * k; b.y += (ty - b.y) * k; b.z += (tz - b.z) * k;
       b.vx = p.vx; b.vy = p.vy; b.vz = 0;
       return;
     }
@@ -1033,6 +1083,22 @@ export class Match {
       return;
     }
     this.possess(best);
+  }
+
+  // Going up for a header: anyone the ball is about to reach in the air takes off a quarter of a
+  // second early, so he meets it at the top of his jump rather than leaping after it has gone.
+  anticipateJumps() {
+    const b = this.ball;
+    if (b.owner >= 0 || b.z < 0.6) return;
+    const path = this.ballPath;
+    let s = null;
+    for (const q of path) { if (q.t >= JUMP_LEAD) { s = q; break; } }
+    if (!s || s.z < 1.6) return;
+    for (const p of this.players) {
+      if (p.state !== 'normal' || p.role === 'GK' || p.jumpT > 0 || p.kickCd > 0) continue;
+      if (s.z > ai.headReach(p) + 0.1) continue;
+      if (Math.hypot(s.x - p.x - p.vx * JUMP_LEAD, s.y - p.y - p.vy * JUMP_LEAD) < 1.3) { p.jumpT = JUMP_T; p.jumpT0 = JUMP_T; }
+    }
   }
 
   checkHeaders() {
@@ -1385,6 +1451,7 @@ export class Match {
 
   takeRestart() {
     this.phase = PHASE.PLAY; this.phaseT = 0;
+    this.setPieceT = this.restart && (this.restart.type === 'corner' || this.restart.type === 'throw') ? 4 : 0;
     for (const p of this.players) p.spot = null;
     if (this.penalty) {
       const D = this.teams[1 - this.penalty.team];

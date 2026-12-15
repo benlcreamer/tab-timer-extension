@@ -71,7 +71,34 @@ function passByRank(m, p, ang, power) {
   return m.players[list[Math.min(rank, list.length - 1)].id];
 }
 
+// Through balls: the stick picks the runner. Each teammate is judged by where he'll be in a
+// moment (so pointing just in front of a man running in behind picks him), the stick's angle
+// counting far more than distance, and men making forward runs preferred. Pure, so the client
+// can mark the same man while △ is held. players: [{ id, team, x, y, vx, vy, down, gk }]
+export function throughCandidate(players, passer, dir, ang) {
+  for (const cone of [0.7, 1.4]) {
+    let best = null, bs = Infinity;
+    for (const q of players) {
+      if (q.team !== passer.team || q.id === passer.id || q.down || q.gk) continue;
+      const px = q.x + (q.vx || 0) * 0.6, py = q.y + (q.vy || 0) * 0.6;
+      const dx = px - passer.x, dy = py - passer.y, d = Math.hypot(dx, dy);
+      if (d < 3) continue;
+      const a = Math.abs(angDiff(ang, Math.atan2(dy, dx)));
+      if (a > cone) continue;
+      const fwd = ((q.vx || 0) * dir) / 8;
+      const score = a * 3 + Math.abs(d - 18) / 40 + ((q.x - passer.x) * dir < -2 ? 0.8 : 0) - clamp(fwd, 0, 0.3);
+      if (score < bs) { bs = score; best = q; }
+    }
+    if (best) return best.id;
+  }
+  return -1;
+}
+
 export function selectMate(m, p, ang, power, mode) {
+  if (mode === 'through') {
+    const id = throughCandidate(m.players.map((q) => ({ id: q.id, team: q.team, x: q.x, y: q.y, vx: q.vx, vy: q.vy, down: q.state === 'down', gk: q.role === 'GK' })), p, m.teams[p.team].dir, ang);
+    return id >= 0 ? m.players[id] : null;
+  }
   // Through balls: the stick picks the runner (power only sets how far ahead of him it goes).
   const pref = mode === 'lob' ? 16 + power * 42 : mode === 'through' ? 18 : 13;
   const T = m.teams[p.team];
@@ -353,15 +380,17 @@ export function executeKick(m, p, plan) {
 export const CROSS_FAR_POWER = 0.5;
 export function crossAim(dir, bx, by, far, dy, mates) {
   const side = Math.sign(by) || 1;
-  const zx = dir * (HL - (far ? 6.5 : 5.5));
-  const zy = (far ? -side * 5 : side * 2.5) + (Math.abs(dy) > 0.3 ? Math.sign(dy) * 1.5 : 0);
+  // Near post: just in front of the near post. Back post: beyond the far post. Far enough apart
+  // to be two clearly different balls, whoever is standing where.
+  const zx = dir * (HL - (far ? 5.5 : 4.5));
+  const zy = (far ? -side * 5.5 : side * 3) + (Math.abs(dy) > 0.3 ? Math.sign(dy) * 1.5 : 0);
   let best = null, bs = Infinity;
   for (const q of mates) {
     if (q.gk || q.down) continue;
     const qx = q.x + (q.vx || 0) * 0.8, qy = q.y + (q.vy || 0) * 0.8;
     if ((dir * HL - qx) * dir > PITCH.BOX_D + 4 || Math.abs(qy) > PITCH.BOX_HW + 2) continue;
     const v = Math.hypot(qx - zx, qy - zy);
-    if (v < bs && v < 12) { bs = v; best = q; }
+    if (v < bs && v < 8) { bs = v; best = q; }
   }
   let tx = zx, ty = zy;
   if (best) {
@@ -369,8 +398,11 @@ export function crossAim(dir, bx, by, far, dy, mates) {
     const t0 = 0.75 + d0 * 0.022;
     // Onto him if he's attacking that zone; toward him, but still into the zone, if he's further off.
     tx = best.x + (best.vx || 0) * t0 * 0.25; ty = best.y + (best.vy || 0) * t0 * 0.25;
-    const w = clamp(0.95 - Math.hypot(tx - zx, ty - zy) * 0.06, 0.45, 0.85);
+    // Toward him, but the zone wins: never more than 3 m off it.
+    const w = clamp(0.75 - Math.hypot(tx - zx, ty - zy) * 0.08, 0.15, 0.6);
     tx = tx * w + zx * (1 - w); ty = ty * w + zy * (1 - w);
+    const off = Math.hypot(tx - zx, ty - zy);
+    if (off > 3) { tx = zx + (tx - zx) * 3 / off; ty = zy + (ty - zy) * 3 / off; }
     const gl = dir * HL;
     if ((gl - tx) * dir < 3) tx = gl - dir * 3;
     ty = clamp(ty, -PITCH.BOX_HW + 2, PITCH.BOX_HW - 2);
@@ -444,8 +476,9 @@ function shoot(m, p, plan) {
 export function header(m, p, intent) {
   const T = m.teams[p.team];
   const b = m.ball;
-  p.jumpT = 0.45;
-  p.anim = ANIM.JUMP; p.animT = 0.45;
+  // Already in the air if he went up for it; otherwise a late jump from here.
+  if (!(p.jumpT > 0)) { p.jumpT = 0.4; p.jumpT0 = 0.4; }
+  p.anim = ANIM.JUMP; p.animT = 0; p.headT = 0.3; // nod into it
   const gx = T.dir * HL;
   const distOpp = Math.hypot(gx - p.x, p.y);
   const ownGoalDist = Math.hypot(-gx - p.x, p.y);

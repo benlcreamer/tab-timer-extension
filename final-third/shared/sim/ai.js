@@ -181,7 +181,7 @@ export function receive(m, p, pt = m.recv.pt) {
   p.sprint = sp > jogSpeed(p);
 }
 
-function attackPoint(m, p) {
+export function attackPoint(m, p) {
   const reach = headReach(p) - 0.05, v = sprintSpeed(p);
   let down = false, prevZ = m.ball.z;
   for (const s of m.ballPath) {
@@ -216,6 +216,11 @@ export function offBall(m, p) {
     if (m.chaser[p.team] === p.id && m.chasePt[p.team]) {
       const pt = m.chasePt[p.team];
       seek(p, pt.x, pt.y, { sprint: Math.hypot(pt.x - p.x, pt.y - p.y) > 2.5, arrive: false });
+      return;
+    }
+    // One-two: keep going for the return while the pass is on its way.
+    if (p.oneTwo === 'run' && p.runT > 0 && p.runTarget && b.lastTeam === p.team) {
+      seek(p, p.runTarget.x, p.runTarget.y, { sprint: true, arrive: false });
       return;
     }
     // Cross coming in: stay goal-side of the man you were marking when it was hit.

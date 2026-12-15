@@ -638,3 +638,118 @@ test('an opposition long ball near your defender is contested in the air, decide
   assert.ok(strong.won >= 20, `strong defender v weak striker: defender wins ${strong.won}/30`);
   assert.ok(weak.won >= 3 && strong.won >= weak.won + 7, `defender wins: strong ${strong.won}/30 vs weak ${weak.won}/30`);
 });
+
+test('corners: a short press and a long press go to clearly different places', () => {
+  const aim = (seed, power) => {
+    const m = new Match({ home: 'arf', away: 'lvh', minutes: 10, difficulty: 1, humans: [true, false], seed });
+    for (let i = 0; i < 120; i++) m.step([N, N]);
+    m.deadBall({ type: 'corner', team: 0, side: 1, y: 30 });
+    for (let i = 0; i < 2000 && !(m.phase === PHASE.RESTART && m.restart && m.restart.t > 0.5); i++) m.step([N, N]);
+    m.players[m.restart.taker].a.pas = 97;
+    let target = null;
+    const kb = m.kickBall.bind(m);
+    m.kickBall = (p, vx, vy, vz, info) => { if (!target && info.kind === 'cross') target = info.target; return kb(p, vx, vy, vz, info); };
+    m.step([{ mx: 0, my: 0, held: 0, ev: [[BTN.LOB, 0, 0], [BTN.LOB, 1, power]] }, N]);
+    for (let i = 0; i < 60 && !target; i++) m.step([N, N]);
+    return target;
+  };
+  let gap = 0, n = 0;
+  for (let seed = 1; seed <= 6; seed++) {
+    const near = aim(seed, 0.2), far = aim(seed, 0.8);
+    assert.ok(near.y > far.y, 'back post is the far side');
+    gap += Math.hypot(near.x - far.x, near.y - far.y); n++;
+  }
+  assert.ok(gap / n > 7, `near and back post land ${(gap / n).toFixed(1)} m apart on average`);
+});
+
+test('no offside from a corner, and an old flag lapses', () => {
+  const m = scene([false, false]);
+  const T = m.teams[0];
+  const p = m.players[T.players[9]];
+  p.x = T.dir * 50; p.y = 0;
+  for (const id of m.teams[1].players) if (m.players[id].role !== 'GK') m.players[id].x = T.dir * 30;
+  m.ball.x = T.dir * 20;
+  m.restart = { type: 'corner', team: 0 };
+  m.takeRestart();
+  // A flick-on straight from the corner, with a man beyond the last defender.
+  m.flagOffside(m.players[T.players[7]]);
+  assert.equal(m.offside, null, 'nothing flagged while the corner is live');
+  m.setPieceT = 0;
+  m.flagOffside(m.players[T.players[7]]);
+  assert.ok(m.offside && m.offside.flagged.has(p.id), 'flagged in open play');
+  for (let i = 0; i < 60 * 3.2; i++) m.step([N, N]);
+  assert.equal(m.offside, null, 'lapsed after 3 s');
+});
+
+test('the stick picks which of two runners a through ball goes in front of', () => {
+  // Pointing into the space 12 m ahead of the runner you want, not at the man himself.
+  let ok = 0, n = 0;
+  for (const [ax, ay, cx, cy] of [[10, 6, 22, -2], [22, 3, 12, -5], [14, 2, 15, -4], [16, 9, 24, 1], [9, -3, 20, 5]]) {
+    for (const pickA of [true, false]) {
+      const m = scene([true, false]);
+      const T = m.teams[0];
+      const me = m.players[T.players[6]], a = m.players[T.players[9]], c = m.players[T.players[10]];
+      me.x = -T.dir * 10; me.y = 0; me.face = Math.atan2(0, T.dir);
+      a.x = me.x + T.dir * ax; a.y = ay; a.vx = T.dir * 6;
+      c.x = me.x + T.dir * cx; c.y = cy; c.vx = T.dir * 6;
+      give(m, me);
+      const want = pickA ? a : c;
+      const dx = want.x + T.dir * 12 - me.x, dy = want.y - me.y, l = Math.hypot(dx, dy);
+      act.startKick(m, me, 'through', 0.3, dx / l, dy / l);
+      for (let i = 0; i < 40 && m.ball.owner === me.id; i++) m.step([N, N]);
+      n++; if (m.ball.receiver === want.id) ok++;
+    }
+  }
+  assert.equal(ok, n, `went to the runner chosen ${ok}/${n}`);
+});
+
+test('L1 held as you pass: the passer runs forward for two seconds, then stops', () => {
+  const m = scene([true, false]);
+  const T = m.teams[0];
+  const me = m.players[T.players[6]], mate = m.players[T.players[8]];
+  me.x = 0; me.y = 0; me.face = Math.atan2(0, T.dir);
+  mate.x = T.dir * 3; mate.y = 10;
+  give(m, me);
+  T.cursor = me.id;
+  const L1 = 1 << BTN.SWITCH;
+  m.step([{ mx: 0, my: 1, held: L1, ev: [[BTN.SWITCH, 0], [BTN.PASS, 0, 0]] }, N]);
+  m.step([{ mx: 0, my: 1, held: L1, ev: [[BTN.PASS, 1, 0.1]] }, N]);
+  for (let i = 0; i < 40 && m.ball.owner === me.id; i++) m.step([N, N]);
+  assert.equal(m.ball.receiver, mate.id);
+  const x0 = me.x;
+  // Receiver takes it and holds on to it (no return pass).
+  for (let i = 0; i < 60 * 2.2; i++) { m.step([N, N]); if (m.ball.owner === mate.id) mate.decT = 99; }
+  const ran = (me.x - x0) * T.dir;
+  assert.ok(ran > 8, `ran ${ran.toFixed(1)} m forward in two seconds`);
+  const x2 = me.x;
+  for (let i = 0; i < 60; i++) { m.step([N, N]); if (m.ball.owner === mate.id) mate.decT = 99; }
+  assert.ok(Math.abs(me.x - x2) < 4, `then stops running on (${((me.x - x2) * T.dir).toFixed(1)} m more)`);
+});
+
+test('a header pass locks its receiver onto it like a pass', () => {
+  const m = scene([true, false]);
+  const T = m.teams[0];
+  const h = m.players[T.players[9]], mate = m.players[T.players[10]];
+  h.x = T.dir * 20; h.y = 0; h.face = Math.atan2(0, T.dir);
+  mate.x = T.dir * 30; mate.y = 4;
+  Object.assign(m.ball, { x: h.x + T.dir * 0.3, y: 0, z: 2.0, vx: -T.dir * 5, vy: 0, vz: 0 });
+  act.header(m, h, { ang: Math.atan2(4, 10 * T.dir) });
+  assert.ok(m.recv && m.recv.id === mate.id, 'receiver locked');
+  assert.equal(h.anim, 6, 'the header keeps the jump animation');
+});
+
+test('a ball taken travels into the feet rather than jumping there', () => {
+  const m = scene([false, false]);
+  const T = m.teams[0];
+  const p = m.players[T.players[6]];
+  p.x = 0; p.y = 0; p.face = 0;
+  Object.assign(m.ball, { x: 0.7, y: 0.4, z: 0.5, vx: 0, vy: 0, vz: 0 });
+  m.possess(p);
+  const target = { x: 0.42, y: 0 };
+  const d0 = Math.hypot(m.ball.x - target.x, m.ball.y - target.y);
+  m.step([N, N]);
+  const d1 = Math.hypot(m.ball.x - target.x, m.ball.y - target.y);
+  assert.ok(d1 > d0 * 0.4 && d1 < d0, `one tick later: ${d0.toFixed(2)} → ${d1.toFixed(2)} m from the foot`);
+  for (let i = 0; i < 15; i++) m.step([N, N]);
+  assert.ok(m.ball.z < 0.05, 'settled at his feet');
+});

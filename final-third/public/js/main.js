@@ -1,6 +1,6 @@
 // App controller: menus, the local (vs CPU) loop, and the online loop.
 import { DT, PHASE, BTN, ANIM, MATCH_MINUTES, DIFFICULTY, PITCH, CHARGE_FULL } from '../shared/constants.js';
-import { passCandidates, passRank, passAngle, shotAimY, crossAim, isCrossSpot, CROSS_FAR_POWER } from '../shared/sim/actions.js';
+import { passCandidates, passRank, passAngle, shotAimY, crossAim, isCrossSpot, CROSS_FAR_POWER, throughCandidate } from '../shared/sim/actions.js';
 import { LEAGUES, getTeam } from '../shared/teams.js';
 import { Match } from '../shared/sim/match.js';
 import { encodeSnapshot, decodeSnapshot } from '../shared/protocol.js';
@@ -147,6 +147,20 @@ function passTarget(s, seat, setup, inp, now) {
   return list[Math.min(passRank((now - input.downAt[BTN.PASS]) / 1000), list.length - 1)].id;
 }
 
+// While △ is held with the ball: the runner the through ball will go in front of.
+function throughTarget(s, seat, setup, inp) {
+  const c = s.cursors[seat];
+  if (c < 0 || s.owner !== c || !input.held[BTN.THROUGH]) return -1;
+  const me = s.players[c];
+  const team = c < 11 ? 0 : 1;
+  const dir = team === 0 ? s.dir0 : -s.dir0;
+  const players = s.players.map((p, i) => ({
+    id: i, team: i < 11 ? 0 : 1, x: p.x, y: p.y, vx: velTrack.vel ? velTrack.vel[i][0] : 0, vy: velTrack.vel ? velTrack.vel[i][1] : 0,
+    down: p.anim === ANIM.DOWN, gk: setup.teams[i < 11 ? 0 : 1].players[i % 11].pos === 'GK',
+  }));
+  return throughCandidate(players, { id: c, team, x: me.x, y: me.y }, dir, passAngle(me.face, inp.mx || 0, inp.my || 0));
+}
+
 // Where the shot will go while □ is held: the same cone the simulation reads on release.
 function shotAim(s, seat, inp) {
   const c = s.cursors[seat];
@@ -238,9 +252,9 @@ class LocalGame {
     renderer.frame(view, dt, {
       mySeat: 0, humans: [true, false], snapCamera: this.snapCam,
       gauge: gaugeAllowed(view, 0) ? input.gauge(now) : null,
-      passTarget: passTarget(view, 0, this.setup, inp, now),
+      passTarget: (trackVel(view, dt), Math.max(passTarget(view, 0, this.setup, inp, now), throughTarget(view, 0, this.setup, inp))),
       shotAim: shotAim(view, 0, inp),
-      crossAim: (trackVel(view, dt), crossReticle(view, 0, this.setup, inp, now)),
+      crossAim: crossReticle(view, 0, this.setup, inp, now),
       hint: restartHint(view, 0), status: this.opts.diffLabel,
     });
     this.snapCam = false;
@@ -303,9 +317,9 @@ class OnlineGame {
     renderer.frame(view, dt, {
       mySeat: this.seat, humans: [true, true], snapCamera: this.snapCam,
       gauge: gaugeAllowed(view, this.seat) ? input.gauge(now) : null,
-      passTarget: passTarget(view, this.seat, this.setup, inp, now),
+      passTarget: (trackVel(view, dt), Math.max(passTarget(view, this.seat, this.setup, inp, now), throughTarget(view, this.seat, this.setup, inp))),
       shotAim: shotAim(view, this.seat, inp),
-      crossAim: (trackVel(view, dt), crossReticle(view, this.seat, this.setup, inp, now)),
+      crossAim: crossReticle(view, this.seat, this.setup, inp, now),
       hint: this.peerAway ? 'Opponent disconnected — match paused while they reconnect' : restartHint(view, this.seat),
       status: `Online · ${Math.round(net.rtt)} ms · you are ${this.seat === 0 ? 'blue' : 'red'} cursor`,
     });

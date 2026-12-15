@@ -1,6 +1,7 @@
 // Compact snapshot format used for rendering, both locally and over the network.
 import { ANIM, PHASE } from './constants.js';
 
+const clamp01 = (v) => Math.max(0, Math.min(1, v));
 const r2 = (v) => Math.round(v * 100) / 100;
 const PLAYER_FIELDS = 6; // x, y, face, anim, phase(0-99), extra
 
@@ -24,13 +25,16 @@ export function encodeSnapshot(m, events = m.events) {
     const q = m.players[i];
     const anim = animOf(m, q);
     let ex = 0;
-    if (anim === ANIM.RUN) ex = Math.round(Math.hypot(q.vx, q.vy) * 10);
+    if (anim === ANIM.RUN || anim === ANIM.CELEB) ex = Math.round(Math.hypot(q.vx, q.vy) * 10);
     else if (anim === ANIM.DIVE) {
       // Side, save height (tenths of a metre) and progress: 0..1 in the air, 1..2 on the ground.
       const prog = Math.min(2, q.diveEl < q.diveDur ? q.diveEl / q.diveDur : 1 + (q.diveEl - q.diveDur) / 0.7);
       ex = (q.diveDir || 1) * (Math.round(q.diveH * 10) * 100 + Math.round(prog * 49));
     }
-    else if (anim === ANIM.JUMP) ex = Math.round(Math.max(0, Math.sin(Math.PI * (1 - q.jumpT / 0.45))) * 55);
+    else if (anim === ANIM.JUMP) {
+      // Jump progress 0..99, plus 100 once he has headed it (the nod).
+      ex = Math.round(clamp01(1 - q.jumpT / (q.jumpT0 || 0.45)) * 99) + (q.headT > 0 ? 100 : 0);
+    }
     else if (anim === ANIM.KICK || anim === ANIM.THROW || anim === ANIM.TACKLE) {
       // Swing progress 0..1: 0 start of the back-lift, 0.5 contact, 1 end of the follow-through.
       // Thousands digit: 0 pass, 1 lofted, 2 shot (bigger swing).

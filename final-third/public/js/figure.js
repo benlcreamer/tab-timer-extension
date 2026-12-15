@@ -145,8 +145,36 @@ export function pose(p, opt = {}) {
     return upright(0.95, 0.04, [[0.03, 0.13, 0.08], [-0.03, -0.13, 0.08]], [[0.28, 0.1, 1.18], [0.28, -0.1, 1.18]]);
   }
   if (a === ANIM.JUMP) {
-    const lift = Math.max(0, p.ex) / 100;
-    return upright(0.95, 0.06, [[-0.08, 0.11, 0.3], [0.02, -0.11, 0.22]], [[0.05, 0.4, 1.55], [0.05, -0.4, 1.5]], lift);
+    // Header: dip and spring, arms swinging up and out for height, body arched back on the way
+    // up; once he's made contact the head and shoulders snap forward through the ball and the
+    // arms pull down. Knees tuck under him in the air, then he lands.
+    const k = (Math.max(0, p.ex) % 100) / 99;
+    const nod = p.ex >= 100;
+    const dip = k < 0.15 ? Math.sin((k / 0.15) * Math.PI) * 0.12 : 0;
+    const lift = k < 0.15 ? 0 : Math.sin(((k - 0.15) / 0.85) * Math.PI) * 0.5;
+    const air = clamp(lift / 0.5, 0, 1);
+    const lean = nod ? 0.26 : -0.1 * air + 0.08 * (dip / 0.12);
+    const armUp = nod ? 0.2 : air;
+    const feet = [[-0.1 - 0.12 * air, 0.12, 0.08 + 0.28 * air], [0.04 - 0.06 * air, -0.12, 0.08 + 0.16 * air]];
+    const hands = [
+      [0.12 + (nod ? -0.2 : 0), 0.38 + 0.12 * armUp, 1.0 + 0.45 * armUp],
+      [0.12 + (nod ? -0.2 : 0), -0.38 - 0.12 * armUp, 1.0 + 0.42 * armUp],
+    ];
+    return upright(0.95 - dip, lean, feet, hands, lift);
+  }
+  if (a === ANIM.CELEB && p.ex > 10) {
+    // Running away to celebrate: the full running gait, arms out wide like wings, then one fist
+    // punched up as he slows toward the flag.
+    const P = pose({ ...p, anim: ANIM.RUN }, opt);
+    const t = opt.time || 0;
+    const slow = clamp((3.5 - p.ex / 10) / 2, 0, 1);
+    const bank = Math.sin(t * 3) * 0.12;
+    P.hands = [
+      [0.05, 0.85, 1.38 + bank + slow * 0.75],
+      [0.05 + slow * 0.15, -0.85 + slow * 0.55, 1.38 - bank - slow * 0.25],
+    ];
+    P.elbowBend = [0, 0, -1];
+    return P;
   }
   if (a === ANIM.CELEB) {
     const t = opt.time || 0;
