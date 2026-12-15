@@ -8,6 +8,7 @@ export const BONES = { thigh: 0.46, shin: 0.46, upper: 0.3, fore: 0.28 };
 
 const lerp3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const ease = (t) => t * t * (3 - 2 * t);
+const lerpN = (a, b, t) => a + (b - a) * t;
 
 // Two-bone IK: the middle joint between `a` and `c`, bent toward `bend`. Returns [joint, end]
 // (the end is pulled in if out of reach).
@@ -42,6 +43,58 @@ function upright(hipZ, lean, feet, hands, lift = 0) {
   };
 }
 
+// Goalkeeper dive, from the snapshot's extra field: side, save height and progress (0..1 in the
+// air, 1..2 down on the grass). Push off the near leg, the body rolls from upright to laid out
+// along the goal line with both arms stretched toward the ball, rising and falling on an arc;
+// then he lands on his side and the arms come in.
+function divePose(p, sd) {
+  const v = Math.abs(p.ex);
+  const h = Math.min(1.6, Math.floor(v / 100) / 10);       // save height above ~0.4 m
+  const prog = (v % 100) / 49;
+  const high = clamp(h / 1.6, 0, 1);
+  // Body frame before rolling: an upright keeper with his arms up and out to the dive side.
+  const air = Math.min(1, prog);
+  const push = ease(clamp(air / 0.25, 0, 1));               // load and push off the near foot
+  const lay = ease(clamp((air - 0.1) / 0.6, 0, 1));         // roll toward horizontal
+  const land = ease(clamp((prog - 1) * 2.2, 0, 1));         // down on the grass
+  const rollMax = (Math.PI / 2) * (1 - 0.32 * high);        // high dives stay more upright
+  const roll = rollMax * lay + (Math.PI / 2 - rollMax) * land;
+  // Hip height: crouch a little, spring up on an arc toward the height of the save, then fall.
+  const peak = 0.5 + h * 0.65;
+  const zAir = air < 0.2 ? 0.86 - 0.08 * push : lerpN(0.78, peak, ease(clamp((air - 0.2) / 0.45, 0, 1))) + 0.12 * Math.sin(Math.PI * clamp((air - 0.2) / 0.8, 0, 1));
+  const zh = zAir * (1 - land) + 0.2 * land;
+  // Limbs in the unrolled body frame (f forward, s to the dive side * sd, z up from the hip).
+  const armUp = ease(clamp(air / 0.35, 0, 1));
+  const body = {
+    hip: [[0.05, 0.1, 0], [-0.05, -0.1, 0]],
+    sh: [[0.06, 0.2, 0.5], [-0.04, -0.2, 0.5]],
+    neck: [0.04, 0.02, 0.6], head: [0.06, 0.03, 0.74],
+    feet: [[0.08, 0.22 - 0.12 * lay, -0.8 + 0.2 * push * (1 - lay)], [-0.06 - 0.1 * lay, -0.24 - 0.06 * lay, -0.8 + 0.06 * lay]],
+    hands: [[0.3 - 0.12 * armUp, 0.32 - 0.12 * armUp, 0.05 + 1.05 * armUp - 0.35 * land], [0.3 - 0.16 * armUp, -0.28 + 0.36 * armUp, 0.05 + 1.08 * armUp - 0.4 * land]],
+  };
+  const c = Math.cos(roll), sn = Math.sin(roll);
+  // Roll about the forward axis through the hip, toward the dive side.
+  // Then turn the laid-out body a little forward (toward the ball, as keepers attack it) rather
+  // than flat along the goal line.
+  const yaw = 0.5 * lay, cy = Math.cos(-sd * yaw), sy = Math.sin(-sd * yaw);
+  const R = ([f, s, z]) => {
+    const s1 = s * sd;
+    const s2 = s1 * c + sd * z * sn, z2 = zh + z * c - s * sn;
+    return [f * cy - s2 * sy, f * sy + s2 * cy, z2];
+  };
+  const mapK = (arr) => arr.map(R);
+  const out = {
+    hip: mapK(body.hip), sh: mapK(body.sh), neck: R(body.neck), head: R(body.head),
+    feet: mapK(body.feet), hands: mapK(body.hands),
+    kneeBend: [1, 0, 0.2], elbowBend: [0, -sd * 0.4, -0.6], pitch: lay > 0.3 ? 1 : 0,
+  };
+  // Nothing below the grass.
+  for (const k of ['feet', 'hands']) out[k] = out[k].map((q) => [q[0], q[1], Math.max(0.05, q[2])]);
+  for (const k of ['hip', 'sh']) out[k] = out[k].map((q) => [q[0], q[1], Math.max(0.12, q[2])]);
+  out.neck[2] = Math.max(0.14, out.neck[2]); out.head[2] = Math.max(0.15, out.head[2]);
+  return out;
+}
+
 // opt: { gk, ready (keeper set for a shot), time (seconds, for celebrations) }
 export function pose(p, opt = {}) {
   const a = p.anim;
@@ -65,20 +118,7 @@ export function pose(p, opt = {}) {
       kneeBend: [0, 0, 1], elbowBend: [0, 0, 1], pitch: 1,
     };
   }
-  if (a === ANIM.DIVE) {
-    // Body laid out sideways along s, at the height of the save.
-    const sd = opt.diveSide || 1;
-    const h = Math.min(1.6, Math.abs(p.ex) / 100);
-    const z0 = 0.32 + h * 0.55;
-    return {
-      hip: [[0.1, -sd * 0.05, z0], [-0.1, -sd * 0.05, z0]],
-      sh: [[0.19, sd * 0.48, z0 + 0.08 + h * 0.15], [-0.19, sd * 0.48, z0 + 0.08 + h * 0.15]],
-      neck: [0, sd * 0.58, z0 + 0.12 + h * 0.17], head: [0, sd * 0.74, z0 + 0.18 + h * 0.2],
-      feet: [[0.2, -sd * 0.84, z0 - 0.08], [-0.02, -sd * 0.78, z0 + 0.06]],
-      hands: [[0.3, sd * 1.18, z0 + 0.3 + h * 0.3], [0.12, sd * 1.2, z0 + 0.4 + h * 0.3]],
-      kneeBend: [1, 0, 0], elbowBend: [0, 0, 1], pitch: 1,
-    };
-  }
+  if (a === ANIM.DIVE) return divePose(p, opt.diveSide || 1);
 
   if (a === ANIM.KICK || a === ANIM.TACKLE) {
     const k = (p.ex % 1000) / 100;

@@ -143,6 +143,8 @@ const ROLE_ATTR = {
   ST: { spd: 2, acc: 2, sta: -2, pas: -6, sho: 7, dri: 1, def: -30, phy: 4 },
 };
 const ATTRS = ['spd', 'acc', 'sta', 'pas', 'sho', 'dri', 'def', 'phy', 'gk'];
+// Aerial ability by position: centre-backs and centre-forwards win their headers, wingers don't.
+const AER_OFF = { GK: -10, CB: 9, LB: -4, RB: -4, DM: 3, CM: -1, AM: -7, LM: -8, RM: -8, LW: -10, RW: -10, ST: 6 };
 const PREFERRED_NUM = { GK: [1], LB: [3], CB: [5, 4, 6], RB: [2], DM: [6, 4], CM: [8, 14], AM: [10], LM: [11], RM: [7], LW: [11], RW: [7], ST: [9, 19] };
 
 const squadCache = new Map();
@@ -171,6 +173,10 @@ function buildSquad(def) {
       a[k] = clamp(Math.round(base + (off[k] || 0) + ri(-5, 5)), 30, 97);
     }
     if (i === starIdx) for (const k of ['spd', 'sho', 'dri', 'pas']) a[k] = clamp(a[k] + ri(4, 8), 30, 97);
+    // Aerial ability (heading reach and timing), from its own seed so the other ratings stay as
+    // they were before it existed.
+    const ra = mulberry32(hashStr(`aer:${def.id}:${i}`));
+    a.aer = clamp(Math.round(base + (AER_OFF[pos] || 0) + Math.floor(ra() * 15) - 7), 30, 97);
     let num = PREFERRED_NUM[pos].find((n) => !usedNums.has(n));
     while (num === undefined || usedNums.has(num)) num = ri(12, 33);
     usedNums.add(num);

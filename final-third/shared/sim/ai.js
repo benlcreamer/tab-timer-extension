@@ -89,9 +89,15 @@ export function prepare(m) {
   }
 }
 
+// Defender reaction to a pass: the passer's opponents start for the ball PASS_REACT after it's
+// played (a teammate expecting it gets the usual 0.1 s).
+export const PASS_REACT = 0.38;
 function computeChasers(m) {
   const path = m.ballPath;
+  const k = m.kickInfo;
+  const since = k ? (m.tick - k.tick) * DT : 99;
   for (const T of m.teams) {
+    const react = k && k.kind === 'pass' && k.team !== T.index ? Math.max(0.1, PASS_REACT - since) : 0.1;
     let best = -1, bestT = 99, bestPt = null;
     for (const id of T.players) {
       const p = m.players[id];
@@ -103,7 +109,7 @@ function computeChasers(m) {
         if (s.z > (isGK ? 2.5 : 1.9)) continue;
         if (isGK && !inOwnBox(T, s.x, s.y)) continue;
         const d = Math.hypot(s.x - p.x, s.y - p.y) - 0.7;
-        if (d <= sp * Math.max(0, s.t - 0.1)) { t = s.t; pt = s; break; }
+        if (d <= sp * Math.max(0, s.t - react)) { t = s.t; pt = s; break; }
       }
       if (!pt) {
         if (isGK) continue;
@@ -176,7 +182,7 @@ export function receive(m, p, pt = m.recv.pt) {
 }
 
 function attackPoint(m, p) {
-  const reach = 1.85 + p.a.phy * 0.008, v = sprintSpeed(p);
+  const reach = headReach(p) - 0.05, v = sprintSpeed(p);
   let down = false, prevZ = m.ball.z;
   for (const s of m.ballPath) {
     if (s.z < prevZ - 1e-4) down = true;
@@ -187,13 +193,21 @@ function attackPoint(m, p) {
   return null;
 }
 
+// Highest ball he can head: standing jump plus aerial ability.
+export const headReach = (p) => 1.88 + (p.a.aer ?? p.a.phy) * 0.009;
+// Aerial duel strength: mostly heading ability, the rest strength.
+export const aerialPower = (p) => (p.a.aer ?? p.a.phy) * 0.65 + p.a.phy * 0.35;
+
 export function offBall(m, p) {
   const b = m.ball;
   const T = m.teams[p.team];
-  if (b.owner < 0 && m.recv && m.recv.id === p.id && m.recv.pt) { receive(m, p); return; }
+  // A long ball a defender is going up for: attack it in the air too rather than wait for it to drop.
+  const cf0 = m.crossFlight;
+  const contested = b.owner < 0 && cf0 && cf0.long && cf0.lock >= 0 && cf0.team === p.team && b.receiver === p.id;
+  if (b.owner < 0 && !contested && m.recv && m.recv.id === p.id && m.recv.pt) { receive(m, p); return; }
   if (b.owner < 0) {
     // Attack a cross aimed at you: the earliest point on its way down you can get your head to.
-    const apt = m.crossFlight && m.crossFlight.team === p.team && b.receiver === p.id ? attackPoint(m, p) : null;
+    const apt = cf0 && cf0.team === p.team && b.receiver === p.id ? attackPoint(m, p) : null;
     if (apt) { seek(p, apt.x, apt.y, { sprint: Math.hypot(apt.x - p.x, apt.y - p.y) > 0.8, arrive: true }); return; }
     if (p.runTo && p.runTo.t > 0 && b.receiver === p.id && m.chaser[p.team] !== p.id) {
       seek(p, p.runTo.x, p.runTo.y, { sprint: true, arrive: false });
@@ -526,18 +540,40 @@ function planSave(m, gk, T, cross) {
     success = m.rand() < pSave;
   }
   const catchIt = success && speed < 15 + g * 0.1 && Math.abs(dy) < 1.6 && dz < 2.0 && m.rand() < 0.5 + g * 0.004;
-  gk.savePlan = { t: pt.t, x: pt.x, y: pt.y, z: pt.z, success, catch: catchIt, seq: m.touchSeq };
+  gk.savePlan = { t: pt.t, x: pt.x, y: pt.y, z: pt.z, success, catch: catchIt, seq: m.touchSeq, aimAt, reach, dive: false };
   const lat = aimAt - gk.y;
-  if (Math.abs(lat) > 0.9 || dz > 1.9) {
-    gk.state = 'dive';
-    gk.stateT = Math.max(0.6, pt.t + 0.5);
-    const tt = Math.max(0.18, pt.t);
-    const reachLat = success ? lat : Math.sign(lat) * Math.min(Math.abs(lat), reach);
-    gk.vx = clamp((pt.x - gk.x) / tt, -3, 3);
-    gk.vy = clamp(reachLat / tt, -diveSpeed * 1.3, diveSpeed * 1.3);
-    gk.diveDir = Math.sign(lat) || 1;
-    gk.diveH = clamp(dz - 0.4, 0.2, 1.6);
-  }
+  gk.savePlan.dive = Math.abs(lat) > 0.9 || dz > 1.9;
+  gk.savePlan.diveDur = clamp(0.3 + Math.abs(lat) * 0.05 + Math.max(0, dz - 1.5) * 0.08, 0.3, 0.48);
+  gk.diveDir = Math.sign(lat) || 1;
+  gk.diveH = clamp(dz - 0.4, 0.2, 1.6);
+}
+
+// Between the shot and the dive: set, then shuffle across on the line of the ball (no more than a
+// couple of metres a second), and go only in the last moment, so the dive itself is short and
+// sharp rather than a long slide across the six-yard box.
+function keeperSet(m, gk, plan) {
+  if (plan.dive && plan.t <= plan.diveDur + 0.02) { startDive(m, gk, plan); return; }
+  const tx = plan.x, ty = plan.dive ? plan.aimAt : plan.y;
+  if (!plan.dive) { seek(gk, tx, ty, { sprint: true, arrive: false }); return; }
+  const dx = tx - gk.x, dy = ty - gk.y;
+  const step = 2.2 + gk.a.gk * 0.01;
+  gk.dvx = clamp(dx * 3, -step, step);
+  gk.dvy = clamp(dy * 3, -step, step);
+  gk.face = Math.atan2(m.ball.y - gk.y, m.ball.x - gk.x);
+}
+
+function startDive(m, gk, plan) {
+  const T = m.teams[gk.team];
+  const dur = Math.max(0.16, Math.min(plan.diveDur, plan.t));
+  // Across to the ball if he gets there, as far as he can reach if he doesn't.
+  const lat = plan.aimAt - gk.y;
+  const go = plan.success ? lat : Math.sign(lat) * Math.min(Math.abs(lat), Math.max(0.6, plan.reach * 0.75));
+  gk.state = 'dive';
+  gk.diveDur = dur; gk.diveEl = 0;
+  gk.stateT = dur + 0.7; // in the air, then down on the grass for a moment
+  gk.vx = clamp((plan.x - gk.x) / dur + T.dir * 1.4, -4, 4); // a little forward, attacking it
+  gk.vy = clamp(go / dur, -9, 9);
+  gk.diveDir = Math.sign(lat) || 1;
 }
 
 export function resolveSave(m, gk) {
@@ -584,10 +620,7 @@ export function keeper(m, gk) {
     return;
   }
   if (gk.state !== 'normal') return;
-  if (gk.savePlan) {
-    seek(gk, gk.savePlan.x, gk.savePlan.y, { sprint: true, arrive: false });
-    return;
-  }
+  if (gk.savePlan) { keeperSet(m, gk, gk.savePlan); return; }
   if (m.phase === PHASE.PLAY) {
     const shot = shotIncoming(m, T);
     if (shot) { planSave(m, gk, T, shot); return; }

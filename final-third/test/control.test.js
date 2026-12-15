@@ -313,29 +313,35 @@ test('a loose bouncing ball is brought down by the player you control, not heade
 });
 
 test('an opposition cross locks your defender onto where it comes down', () => {
-  const m = scene([false, true], 5);
-  const A = m.teams[0], D = m.teams[1], dir = A.dir, HL = PITCH.HL;
-  const P = (T, i) => m.players[T.players[i]];
-  m.players[D.keeper].x = dir * (HL - 0.8);
-  const wing = P(A, 7), st = P(A, 9);
-  wing.x = dir * (HL - 10); wing.y = 28; wing.face = Math.atan2(-1, 0);
-  st.x = dir * (HL - 9); st.y = 1;
-  const cb = P(D, 2), dm = P(D, 6);
-  cb.x = dir * (HL - 7); cb.y = 4;
-  dm.x = dir * (HL - 25); dm.y = -10;
-  Object.assign(m.ball, { x: wing.x, y: wing.y - 0.4, z: 0, vx: 0, vy: 0, vz: 0 });
-  m.possess(wing);
-  D.cursor = dm.id;
-  act.startKick(m, wing, 'lob', 0.25, 0, 0); // near post, where the centre-back is
-  for (let i = 0; i < 40 && m.ball.owner === wing.id; i++) m.step([N, N]);
-  m.step([N, N]);
-  assert.ok(m.crossFlight, 'the cross is in the air');
-  assert.equal(D.cursor, cb.id, 'control switches to the centre-back');
-  assert.equal(m.crossFlight.lock, cb.id);
-  const seq = m.touchSeq;
-  for (let i = 0; i < 180 && m.touchSeq === seq && m.ball.owner < 0; i++) m.step([N, N]);
-  const who = m.players[m.ball.owner >= 0 ? m.ball.owner : m.ball.lastTouch];
-  assert.equal(who.team, 1, 'the defending side gets to it first');
+  let first = 0;
+  for (let seed = 1; seed <= 10; seed++) {
+    const m = scene([false, true], seed);
+    const A = m.teams[0], D = m.teams[1], dir = A.dir, HL = PITCH.HL;
+    const P = (T, i) => m.players[T.players[i]];
+    m.players[D.keeper].x = dir * (HL - 0.8);
+    const wing = P(A, 7), st = P(A, 9);
+    wing.x = dir * (HL - 10); wing.y = 28; wing.face = Math.atan2(-1, 0);
+    st.x = dir * (HL - 9); st.y = 1;
+    const cb = P(D, 2), dm = P(D, 6);
+    cb.x = dir * (HL - 7); cb.y = 4;
+    dm.x = dir * (HL - 25); dm.y = -10;
+    Object.assign(m.ball, { x: wing.x, y: wing.y - 0.4, z: 0, vx: 0, vy: 0, vz: 0 });
+    m.possess(wing);
+    D.cursor = dm.id;
+    act.startKick(m, wing, 'lob', 0.25, 0, 0); // near post, where the centre-back is
+    for (let i = 0; i < 40 && m.ball.owner === wing.id; i++) m.step([N, N]);
+    m.step([N, N]);
+    assert.ok(m.crossFlight, 'the cross is in the air');
+    assert.equal(D.cursor, cb.id, 'control switches to the centre-back');
+    assert.equal(m.crossFlight.lock, cb.id);
+    const seq = m.touchSeq;
+    for (let i = 0; i < 180 && m.touchSeq === seq && m.ball.owner < 0; i++) m.step([N, N]);
+    const who = m.players[m.ball.owner >= 0 ? m.ball.owner : m.ball.lastTouch];
+    if (who.team === 1) first++;
+  }
+  // Locked on and contesting every one, but this is an even aerial matchup (centre-back 89 aerial /
+  // 84 strength v striker 89 / 90), so the challenges are shared.
+  assert.ok(first >= 4, `the defending side wins it ${first}/10`);
 });
 
 test('the back line holds a sensible height and nobody waits in the box at a goal kick', () => {
@@ -507,4 +513,128 @@ test('a better crosser puts it closer to his man', () => {
   };
   const good = spread(90), poor = spread(50);
   assert.ok(poor > good * 1.5, `average miss: good ${good.toFixed(2)} m, poor ${poor.toFixed(2)} m`);
+});
+
+test('stick left alone, he steps in on an opponent pass he can reach before its man', () => {
+  let won = 0;
+  for (let seed = 1; seed <= 10; seed++) {
+    const m = scene([true, false], seed);
+    const D = m.teams[0], A = m.teams[1];
+    const passer = m.players[A.players[6]], mate = m.players[A.players[8]], me = m.players[D.players[5]];
+    passer.x = 0; passer.y = 0; passer.face = Math.atan2(0, A.dir);
+    mate.x = A.dir * 16; mate.y = 0;
+    me.x = A.dir * 7; me.y = 3.5 + (seed % 3) * 0.5; // a few metres off the line, nearer than the man
+    give(m, passer);
+    act.startKick(m, passer, 'pass', 0, A.dir, 0, { mate: mate.id });
+    for (let i = 0; i < 30 && m.ball.owner === passer.id; i++) m.step([N, null]);
+    // Slow it right down, as an under-hit pass would be.
+    m.ball.vx *= 0.45; m.ball.vy *= 0.45;
+    D.cursor = me.id;
+    for (let i = 0; i < 180 && m.ball.owner < 0; i++) m.step([N, null]);
+    if (m.ball.owner === me.id) won++;
+  }
+  assert.ok(won >= 8, `won ${won}/10`);
+});
+
+test('a through ball leaves the foot quicker than a pass to the same runner', () => {
+  const v = (dist, type) => {
+    const m = scene([true, false]);
+    const T = m.teams[0];
+    const me = m.players[T.players[6]], st = m.players[T.players[9]];
+    me.x = -T.dir * 10; me.y = 0; me.face = Math.atan2(0, T.dir);
+    st.x = me.x + T.dir * dist; st.y = 0; st.vx = T.dir * 4;
+    give(m, me);
+    act.startKick(m, me, type, 0.3, T.dir, 0);
+    for (let i = 0; i < 40 && m.ball.owner === me.id; i++) m.step([N, N]);
+    return Math.hypot(m.ball.vx, m.ball.vy);
+  };
+  for (const d of [8, 12, 16]) {
+    const p = v(d, 'pass'), t = v(d, 'through');
+    assert.ok(t > p + 1.5, `${d} m: pass ${p.toFixed(1)} m/s, through ${t.toFixed(1)} m/s`);
+  }
+});
+
+test('the cross reticle shows where the cross is aimed', () => {
+  let miss = 0;
+  for (let seed = 1; seed <= 10; seed++) {
+    const m = scene([true, false], seed);
+    const T = m.teams[0];
+    const w = m.players[T.players[10]], st = m.players[T.players[9]];
+    w.x = T.dir * 44; w.y = -22; w.face = Math.atan2(0, T.dir); w.a.pas = 97;
+    st.x = T.dir * 40; st.y = 0;
+    give(m, w);
+    const mates = T.players.filter((id) => id !== w.id).map((id) => {
+      const q = m.players[id];
+      return { id, x: q.x, y: q.y, vx: q.vx, vy: q.vy, gk: q.role === 'GK' };
+    });
+    const aim = act.crossAim(T.dir, m.ball.x, m.ball.y, true, 0, mates);
+    let target = null;
+    const kb = m.kickBall.bind(m);
+    m.kickBall = (p, vx, vy, vz, info) => { if (info && info.kind === 'cross') target = info.target; return kb(p, vx, vy, vz, info); };
+    act.startKick(m, w, 'lob', 0.8, T.dir, 0);
+    for (let i = 0; i < 40 && !target; i++) m.step([N, N]);
+    assert.ok(target, 'crossed');
+    miss += Math.hypot(target.x - aim.x, target.y - aim.y);
+  }
+  assert.ok(miss / 10 < 1.6, `average distance from the reticle ${(miss / 10).toFixed(2)} m`);
+});
+
+test('the keeper sets and dives late, not the moment the shot is struck', () => {
+  let dives = 0, worst = 0;
+  for (let seed = 1; seed <= 8; seed++) {
+    const m = scene([false, false], seed);
+    const D = m.teams[0], A = m.teams[1];
+    const gx = -D.dir * PITCH.HL;
+    const gk = m.players[D.keeper], st = m.players[A.players[9]];
+    for (const id of [...D.players, ...A.players]) { const q = m.players[id]; if (q.role !== 'GK') q.x = D.dir * 30; }
+    gk.x = gx + D.dir * 1.2; gk.y = 0;
+    st.x = gx + D.dir * 20; st.y = -3;
+    Object.assign(m.ball, { x: st.x - D.dir * 0.5, y: -3, z: 0 }); m.possess(st);
+    const aimY = seed % 2 ? 2.8 : -2.8;
+    const dx = gx - m.ball.x, dy = aimY - m.ball.y, d = Math.hypot(dx, dy);
+    m.kickBall(st, dx / d * 22, dy / d * 22, 2.2, { kind: 'shot' });
+    let start = -1;
+    for (let i = 0; i < 120; i++) {
+      m.step([null, null]);
+      if (gk.state === 'dive' && start < 0) { start = i; dives++; }
+      if (Math.abs(m.ball.x - gx) < 1.3 && start >= 0) { worst = Math.max(worst, (i - start) / 60); break; }
+    }
+  }
+  assert.ok(dives >= 6, `dived ${dives}/8`);
+  assert.ok(worst < 0.6, `longest time in the air before the ball got there ${worst.toFixed(2)} s`);
+});
+
+test('an opposition long ball near your defender is contested in the air, decided by heading and strength', () => {
+  const run = (defA, attA) => {
+    let won = 0, locked = 0;
+    for (let seed = 1; seed <= 30; seed++) {
+      const m = scene([true, false], seed);
+      const D = m.teams[0], A = m.teams[1];
+      const passer = m.players[A.players[6]], st = m.players[A.players[9]], cb = m.players[D.players[3]];
+      passer.x = A.dir * -20; passer.y = 0;
+      st.x = 0; st.y = 4; cb.x = st.x + A.dir * (0.3 + (seed % 3) * 0.4); cb.y = st.y + 0.6 + (seed % 2) * 0.5;
+      Object.assign(cb.a, defA); Object.assign(st.a, attA);
+      give(m, passer);
+      D.cursor = m.players[D.players[7]].id;
+      act.startKick(m, passer, 'lob', 0.4, A.dir, 0, { mate: st.id });
+      let wasLocked = false;
+      for (let i = 0; i < 240; i++) {
+        const before = m.touchSeq;
+        m.step([N, null]);
+        if (m.crossFlight && m.crossFlight.lock === cb.id && D.cursor === cb.id) wasLocked = true;
+        const b = m.ball;
+        if ((b.owner >= 0 && b.owner !== passer.id) || (m.touchSeq !== before && b.lastTouch !== passer.id)) break;
+      }
+      const b = m.ball;
+      const who = m.players[b.owner >= 0 ? b.owner : b.lastTouch];
+      if (who.team === 0) won++;
+      if (wasLocked) locked++;
+    }
+    return { won, locked };
+  };
+  const big = { aer: 88, phy: 85 }, small = { aer: 55, phy: 55 };
+  const strong = run(big, small), weak = run(small, big);
+  assert.ok(strong.locked >= 27, `your defender locked on ${strong.locked}/30`);
+  assert.ok(strong.won >= 20, `strong defender v weak striker: defender wins ${strong.won}/30`);
+  assert.ok(weak.won >= 3 && strong.won >= weak.won + 7, `defender wins: strong ${strong.won}/30 vs weak ${weak.won}/30`);
 });

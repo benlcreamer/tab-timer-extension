@@ -16,13 +16,13 @@ const KICK_TYPES = ['pass', 'lob', 'shoot', 'through'];
 
 function makePlayer(id, team, idx, pd, form) {
   return {
-    id, team, idx, name: pd.name, num: pd.num, pos: pd.pos, role: pd.role, a: pd.a,
+    id, team, idx, name: pd.name, num: pd.num, pos: pd.pos, role: pd.role, a: { ...pd.a },
     home: { fx: form[1], fy: form[2] },
     x: 0, y: 0, vx: 0, vy: 0, face: 0, dvx: 0, dvy: 0, sprint: false,
     stamina: 1, state: 'normal', stateT: 0, kickCd: 0, tackleCd: 0, slowT: 0, jumpT: 0,
     anim: ANIM.IDLE, animT: 0, runPhase: 0, touchPhase: 0, touchExt: 0, sprintT: 0, kickKind: 0,
     pending: null, buffer: null, runTo: null, runT: 0, runTarget: null, decT: 0, possT: 0, holdT: 0,
-    savePlan: null, diveDir: 0, diveH: 0, slideHit: false, humanCtl: false, dribbleSprint: false, spot: null,
+    savePlan: null, diveDir: 0, diveH: 0, diveDur: 0, diveEl: 0, slideHit: false, humanCtl: false, dribbleSprint: false, spot: null,
   };
 }
 
@@ -282,7 +282,7 @@ export class Match {
         const sa = Math.atan2(my, mx);
         const want = ml > 0.2
           ? Math.min(Math.abs(angDiff(sa, toPt)), Math.abs(angDiff(sa, toBall))) < 1.0
-          : b.receiver < 0 && (this.chaser[t] === c.id || Math.hypot(b.x - c.x, b.y - c.y) < 8);
+          : this.autoLoose(t, c, pt);
         if (want) {
           if (d < 0.25) { c.dvx = 0; c.dvy = 0; return; }
           const need = d / Math.max(0.15, pt.t - 0.08);
@@ -371,6 +371,19 @@ export class Match {
     return r.pt;
   }
 
+  // With the stick left alone, does he go for a loose ball by himself? Yes if he's the man to
+  // get it: the team's chaser always; otherwise within 8 m, and, when it's an opponent's pass,
+  // only if he can reach its path no later than the man it's meant for.
+  autoLoose(t, c, pt) {
+    const b = this.ball;
+    if (this.chaser[t] === c.id) return true;
+    if (Math.hypot(b.x - c.x, b.y - c.y) >= 8) return false;
+    if (b.receiver < 0) return true;
+    const r = this.players[b.receiver];
+    const rp = this.looseTarget(r);
+    return !rp || pt.t <= rp.t + 0.15 || Math.hypot(b.x - c.x, b.y - c.y) < 3;
+  }
+
   // The first point on a loose ball's path he can reach with it at chest height or below.
   looseTarget(c) {
     const v = ai.sprintSpeed(c) * 0.95;
@@ -408,7 +421,7 @@ export class Match {
     const T = this.teams[t];
     const cf = this.crossFlight;
     const gx = -T.dir * HL;
-    const reachD = 1.85 + c.a.phy * 0.008;
+    const reachD = ai.headReach(c) - 0.05;
     const L0 = this.crossLanding();
     let q = cf.att >= 0 ? this.players[cf.att] : null;
     if (!q || q.team === t) {
@@ -421,7 +434,7 @@ export class Match {
         if (d < bd) { bd = d; q = a; }
       }
     }
-    const vD = ai.sprintSpeed(c), vA = q ? ai.sprintSpeed(q) : 0, reachA = q ? 1.85 + q.a.phy * 0.008 : 0;
+    const vD = ai.sprintSpeed(c), vA = q ? ai.sprintSpeed(q) : 0, reachA = q ? ai.headReach(q) - 0.05 : 0;
     let down = false, prevZ = this.ball.z, pt = null;
     for (const s of this.ballPath) {
       if (s.z < prevZ - 1e-4) down = true;
@@ -555,9 +568,32 @@ export class Match {
       if (id >= 0) { T.cursor = id; T.switchCd = 0.6; this.crossFlight.lock = id; }
       return;
     }
-    if (ev !== 'pass') return;
+    if (ev === 'aerial' && this.crossFlight) {
+      // Long ball to a man: if one of ours is close to him or to where it drops, he goes up for it.
+      const id = this.aerialDefender(t);
+      if (id >= 0) { T.cursor = id; T.switchCd = 0.6; this.crossFlight.lock = id; return; }
+    }
+    if (ev !== 'pass' && ev !== 'aerial') return;
     const id = this.receiverMarker(t);
     if (id >= 0 && id !== T.cursor) { T.cursor = id; T.switchCd = 0.45; }
+  }
+
+  // For a long ball in the air: the defender who can contest it, if any is close (within ~7 m of
+  // the man it's for, or of where it comes down).
+  aerialDefender(t) {
+    const cf = this.crossFlight;
+    const L = this.crossLanding();
+    const q = cf.att >= 0 ? this.players[cf.att] : null;
+    let best = -1, bs = Infinity;
+    for (const id of this.teams[t].players) {
+      const p = this.players[id];
+      if (p.role === 'GK' || p.state !== 'normal') continue;
+      const dL = Math.hypot(p.x - L.x, p.y - L.y), dQ = q ? Math.hypot(p.x - q.x, p.y - q.y) : 99;
+      if (Math.min(dL, dQ) > 7) continue;
+      const v = dL / ai.sprintSpeed(p);
+      if (v < bs) { bs = v; best = id; }
+    }
+    return best;
   }
 
   // The defender nearest the opponent a pass is going to (where he'll meet it, if known).
@@ -609,6 +645,7 @@ export class Match {
     b.receiver = info.receiver ?? -1;
     b.cross = null;
     this.touchSeq++;
+    this.kickInfo = { tick: this.tick, team: p.team, kind: info.kind || 'kick' };
     p.kickCd = 0.3; p.pending = null; p.possT = 0;
     p.anim = wasHands && p.role !== 'GK' ? ANIM.THROW : ANIM.KICK; p.animT = 0.3;
     p.kickKind = info.kind === 'shot' || info.kind === 'clear' ? 2 : vz > 2 ? 1 : 0; // for the animation
@@ -620,9 +657,12 @@ export class Match {
     this.recv = info.kind === 'pass' && b.receiver >= 0
       ? { id: b.receiver, team: p.team, seq: this.touchSeq, ttl: (info.eta ?? 2.5) + 1.0, pt: null, urgent: !!info.urgent, target: info.target || null } : null;
     const O = this.teams[1 - p.team];
-    this.crossFlight = info.kind === 'cross'
-      ? { team: p.team, seq: this.touchSeq, att: b.receiver, target: info.target || null, marks: O.marks ? new Map(O.marks) : null, lock: -1 } : null;
-    if (O.human) O.autoEvent = info.kind === 'cross' ? 'cross' : info.kind === 'pass' ? 'pass' : null;
+    // Long balls in the air to a man (lofted passes) get the same treatment as crosses for a human
+    // defending side: the defender near where it drops is locked on to contest it in the air.
+    const longBall = info.kind === 'pass' && vz > 3 && b.receiver >= 0;
+    this.crossFlight = info.kind === 'cross' || (longBall && O.human)
+      ? { team: p.team, seq: this.touchSeq, att: b.receiver, target: info.target || null, marks: info.kind === 'cross' && O.marks ? new Map(O.marks) : null, lock: -1, long: info.kind !== 'cross' } : null;
+    if (O.human) O.autoEvent = info.kind === 'cross' ? 'cross' : longBall ? 'aerial' : info.kind === 'pass' ? 'pass' : null;
     this.possTeam = p.team;
     this.emit(Math.hypot(vx, vy, vz) > 22 ? 'kickHard' : 'kick');
   }
@@ -734,8 +774,12 @@ export class Match {
         continue;
       }
       if (p.state === 'dive') {
+        p.diveEl = (p.diveEl || 0) + DT;
         p.x += p.vx * DT; p.y += p.vy * DT;
-        p.vx *= Math.exp(-1.5 * DT); p.vy *= Math.exp(-2.2 * DT);
+        // Full stretch through the air; once he's down he skids to a stop.
+        const k = p.diveEl < (p.diveDur || 0.4) ? 0.6 : 9;
+        p.vx *= Math.exp(-k * DT); p.vy *= Math.exp(-k * DT);
+        this.clampPlayer(p);
         continue;
       }
       let dvx = p.dvx, dvy = p.dvy;
@@ -775,6 +819,7 @@ export class Match {
         if (al > acc) { p.vx += (ax / al) * acc; p.vy += (ay / al) * acc; } else { p.vx = dvx; p.vy = dvy; }
         ns = Math.hypot(p.vx, p.vy);
         if (b.owner === p.id && b.hands) { /* keeper / thrower keeps facing */ }
+        else if (p.savePlan) p.face = turnToward(p.face, Math.atan2(b.y - p.y, b.x - p.x), 9 * DT); // set, square to the ball
         else if (ns > 0.6) p.face = turnToward(p.face, Math.atan2(p.vy, p.vx), 9 * DT);
         else p.face = turnToward(p.face, Math.atan2(b.y - p.y, b.x - p.x), 5 * DT);
       }
@@ -908,20 +953,49 @@ export class Match {
       const gkHands = p.role === 'GK' && ai.inOwnBox(T, b.x, b.y);
       // Shots at a keeper are settled by his save plan, not by simple contact.
       if (gkHands && Math.hypot(b.vx, b.vy) > 12 && b.vx * -T.dir > 0 && b.lastTeam !== p.team) continue;
-      const reach = gkHands ? 1.1 : 0.72;
+      let reach = gkHands ? 1.1 : 0.72;
+      // Cutting out a pass: an opponent of the passer (not a keeper) has less of the ball to aim a
+      // foot at the quicker it's moving.
+      if (!gkHands && b.receiver >= 0 && this.players[b.receiver].team !== p.team) {
+        reach -= clamp((Math.hypot(b.vx, b.vy) - 10) * 0.025, 0, 0.3);
+      }
       const maxZ = gkHands ? 2.5 : 0.95;
       if (b.z > maxZ) continue;
       const d = Math.hypot(b.x - p.x, b.y - p.y);
       if (d > reach) continue;
+      if (this.letsRun(p)) continue;
       if (d < bd) { if (best && best.team !== p.team) rival = best; best = p; bd = d; }
       else if (best && p.team !== best.team) rival = p;
     }
     if (!best) { this.checkHeaders(); return; }
+    if (!rival && this.crossFlight && b.z > 0.5) {
+      // Dropping long ball: an opponent jumping for it from a stride away still challenges.
+      let rd = 1.8;
+      for (const p of this.players) {
+        if (p.team === best.team || p.state !== 'normal' || p.kickCd > 0 || p.role === 'GK') continue;
+        const d = Math.hypot(b.x - p.x, b.y - p.y);
+        if (d < rd) { rd = d; rival = p; }
+      }
+    }
     if (rival) {
-      const wb = best.a.dri + best.a.phy + (bd < 0.4 ? 20 : 0), wr = rival.a.def + rival.a.phy;
+      // A long ball or cross dropping between two men at chest height is an aerial challenge;
+      // otherwise it's feet: the dribbler's touch against the defender's tackle.
+      const aerial = this.crossFlight && b.z > 0.5;
+      const wb = aerial ? Math.pow(ai.aerialPower(best), 2) * (bd < 0.4 ? 1.3 : 1) : best.a.dri + best.a.phy + (bd < 0.4 ? 20 : 0);
+      const wr = aerial ? Math.pow(ai.aerialPower(rival), 2) : rival.a.def + rival.a.phy;
       if (this.rand() * (wb + wr) > wb) best = rival;
     }
     this.controlBall(best);
+  }
+
+  // A through ball fizzed past the runner on its way to where he's meeting it: he lets it go
+  // by and takes it in his stride further on, rather than stopping it at his feet.
+  letsRun(p) {
+    const r = this.recv, b = this.ball;
+    if (!r || !r.urgent || r.id !== p.id || !r.pt) return false;
+    const sp = Math.hypot(b.vx, b.vy);
+    if (sp < 4) return false;
+    return ((r.pt.x - b.x) * b.vx + (r.pt.y - b.y) * b.vy) / sp > 2.5;
   }
 
   // First touch: clean control, a heavy touch, or a deflection if the ball is too hot.
@@ -967,21 +1041,22 @@ export class Match {
     let best = null, bd = 0.95;
     for (const p of this.players) {
       if (p.state !== 'normal' || p.kickCd > 0 || p.role === 'GK') continue;
-      if (b.z > 1.9 + p.a.phy * 0.008) continue;
+      if (b.z > ai.headReach(p)) continue;
       const d = Math.hypot(b.x - p.x, b.y - p.y);
       if (d < bd) { bd = d; best = p; }
     }
     if (!best) return;
     // Aerial duel: an opponent close enough to challenge can win it, more often the stronger he is.
-    let rival = null, rd = 1.15;
+    let rival = null, rd = 2.0; // both going up: a challenge from a stride away still counts
     for (const p of this.players) {
       if (p.team === best.team || p.state !== 'normal' || p.kickCd > 0 || p.role === 'GK') continue;
-      if (b.z > 1.9 + p.a.phy * 0.008) continue;
+      if (b.z > ai.headReach(p)) continue;
       const d = Math.hypot(b.x - p.x, b.y - p.y);
       if (d < rd) { rd = d; rival = p; }
     }
     if (rival) {
-      const wb = best.a.phy + 5 + (rd - bd) * 20, wr = rival.a.phy;
+      // Aerial duel: heading ability and strength, plus a little for being first to it.
+      const wb = Math.pow(ai.aerialPower(best), 2) * (1 + (rd - bd) * 0.3), wr = Math.pow(ai.aerialPower(rival), 2);
       if (this.rand() * (wb + wr) > wb) best = rival;
     }
     const T = this.teams[best.team];

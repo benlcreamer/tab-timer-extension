@@ -1,6 +1,6 @@
 // App controller: menus, the local (vs CPU) loop, and the online loop.
-import { DT, PHASE, BTN, ANIM, MATCH_MINUTES, DIFFICULTY, PITCH } from '../shared/constants.js';
-import { passCandidates, passRank, passAngle, shotAimY } from '../shared/sim/actions.js';
+import { DT, PHASE, BTN, ANIM, MATCH_MINUTES, DIFFICULTY, PITCH, CHARGE_FULL } from '../shared/constants.js';
+import { passCandidates, passRank, passAngle, shotAimY, crossAim, isCrossSpot, CROSS_FAR_POWER } from '../shared/sim/actions.js';
 import { LEAGUES, getTeam } from '../shared/teams.js';
 import { Match } from '../shared/sim/match.js';
 import { encodeSnapshot, decodeSnapshot } from '../shared/protocol.js';
@@ -156,6 +156,44 @@ function shotAim(s, seat, inp) {
   return { x: dir * PITCH.HL, y: shotAimY(dir, s.ball.x, s.ball.y, inp.mx || 0, inp.my || 0, me.face) };
 }
 
+// Where a cross will come down: shown at corners all the time, and in the crossing zones while ○
+// is held. Short press = near post, past the halfway mark of the gauge = back post (the same
+// rule and the same aim the simulation uses on release). Velocities are estimated from frame to
+// frame, since snapshots carry positions only.
+const velTrack = { pos: null, vel: null };
+function trackVel(s, dt) {
+  const pos = s.players.map((p) => [p.x, p.y]);
+  if (!velTrack.pos || dt <= 0 || dt > 0.2) velTrack.vel = pos.map(() => [0, 0]);
+  else {
+    velTrack.vel = pos.map((q, i) => {
+      const vx = (q[0] - velTrack.pos[i][0]) / dt, vy = (q[1] - velTrack.pos[i][1]) / dt;
+      const o = velTrack.vel[i];
+      return Math.hypot(vx, vy) > 14 ? o : [o[0] * 0.8 + vx * 0.2, o[1] * 0.8 + vy * 0.2];
+    });
+  }
+  velTrack.pos = pos;
+}
+function crossReticle(s, seat, setup, inp, now) {
+  const c = s.cursors[seat];
+  if (c < 0 || s.owner !== c) return null;
+  const me = s.players[c];
+  const team = c < 11 ? 0 : 1;
+  const dir = team === 0 ? s.dir0 : -s.dir0;
+  if (!isCrossSpot(dir, me.x, me.y)) return null;
+  const held = !!input.held[BTN.LOB];
+  if (!held && s.restartType !== 'corner') return null;
+  const power = held ? Math.min(1, (now - input.downAt[BTN.LOB]) / 1000 / CHARGE_FULL[BTN.LOB]) : 0;
+  const far = power >= CROSS_FAR_POWER;
+  const mates = [];
+  for (let i = team * 11; i < team * 11 + 11; i++) {
+    if (i === c) continue;
+    const p = s.players[i], v = velTrack.vel ? velTrack.vel[i] : [0, 0];
+    mates.push({ id: i, x: p.x, y: p.y, vx: v[0], vy: v[1], down: p.anim === ANIM.DOWN, gk: setup.teams[team].players[i % 11].pos === 'GK' });
+  }
+  const a = crossAim(dir, s.ball.x, s.ball.y, far, inp.my || 0, mates);
+  return { x: a.x, y: a.y, far, mate: a.best };
+}
+
 function excitement(s) {
   return Math.max(0, (Math.abs(s.ball.x) - 25) / 27);
 }
@@ -202,6 +240,7 @@ class LocalGame {
       gauge: gaugeAllowed(view, 0) ? input.gauge(now) : null,
       passTarget: passTarget(view, 0, this.setup, inp, now),
       shotAim: shotAim(view, 0, inp),
+      crossAim: (trackVel(view, dt), crossReticle(view, 0, this.setup, inp, now)),
       hint: restartHint(view, 0), status: this.opts.diffLabel,
     });
     this.snapCam = false;
@@ -266,6 +305,7 @@ class OnlineGame {
       gauge: gaugeAllowed(view, this.seat) ? input.gauge(now) : null,
       passTarget: passTarget(view, this.seat, this.setup, inp, now),
       shotAim: shotAim(view, this.seat, inp),
+      crossAim: (trackVel(view, dt), crossReticle(view, this.seat, this.setup, inp, now)),
       hint: this.peerAway ? 'Opponent disconnected — match paused while they reconnect' : restartHint(view, this.seat),
       status: `Online · ${Math.round(net.rtt)} ms · you are ${this.seat === 0 ? 'blue' : 'red'} cursor`,
     });

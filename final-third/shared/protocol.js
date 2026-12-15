@@ -8,6 +8,7 @@ function animOf(m, p) {
   if (p.state === 'slide') return ANIM.SLIDE;
   if (p.state === 'down') return ANIM.DOWN;
   if (p.state === 'dive') return ANIM.DIVE;
+  if (p.savePlan) return ANIM.IDLE; // keeper set for a shot (shuffling across in his stance)
   if (p.pending) return m.ball.hands && p.role !== 'GK' ? ANIM.THROW : ANIM.KICK; // wind-up
   if (p.animT > 0) return p.anim;
   if (p.jumpT > 0) return ANIM.JUMP;
@@ -24,7 +25,11 @@ export function encodeSnapshot(m, events = m.events) {
     const anim = animOf(m, q);
     let ex = 0;
     if (anim === ANIM.RUN) ex = Math.round(Math.hypot(q.vx, q.vy) * 10);
-    else if (anim === ANIM.DIVE) ex = q.diveDir * Math.round(q.diveH * 100);
+    else if (anim === ANIM.DIVE) {
+      // Side, save height (tenths of a metre) and progress: 0..1 in the air, 1..2 on the ground.
+      const prog = Math.min(2, q.diveEl < q.diveDur ? q.diveEl / q.diveDur : 1 + (q.diveEl - q.diveDur) / 0.7);
+      ex = (q.diveDir || 1) * (Math.round(q.diveH * 10) * 100 + Math.round(prog * 49));
+    }
     else if (anim === ANIM.JUMP) ex = Math.round(Math.max(0, Math.sin(Math.PI * (1 - q.jumpT / 0.45))) * 55);
     else if (anim === ANIM.KICK || anim === ANIM.THROW || anim === ANIM.TACKLE) {
       // Swing progress 0..1: 0 start of the back-lift, 0.5 contact, 1 end of the follow-through.

@@ -153,8 +153,43 @@ const sprintOf = (p) => 6.3 + p.a.spd * 0.03;
 // How contestable a through ball to pt is: 1 if an opponent reaches the spot before the runner
 // (with a little to spare) or can step into the ball's path on the way, scaled down as the margin
 // grows. 0 means it's the runner's; above 1, how badly it's lost (so the least bad option wins).
+// Ground pass pace on arrival: firm, so it's at the man before a defender can step across, but
+// still within a first touch. Through balls get THROUGH_EXTRA on top, so over the same distance
+// they always leave the foot quicker than a pass.
+export const passArrive = (d) => clamp(12 + d * 0.1, 12.5, 15);
+export const THROUGH_EXTRA = 2.5;
+
+// Through ball pace: fizzed in at a pass's arrival pace plus THROUGH_EXTRA, unless that gets it to
+// the spot so far ahead of the runner that he can never catch it; then just quick enough to be
+// there a moment before him.
+// Never slower than a pass to his feet plus THROUGH_EXTRA, so △ always leaves the foot quicker
+// than ✕ to the same man; if that beats him to the spot he takes it in his stride further on.
+function throughV0(m, mate, sx, sy, pt) {
+  const d = Math.hypot(pt.x - sx, pt.y - sy);
+  let v0 = Math.min(groundSpeedFor(d, passArrive(d) + THROUGH_EXTRA), 30);
+  if (!mate) return v0;
+  const dm = Math.hypot(mate.x - sx, mate.y - sy);
+  const floor = Math.min(groundSpeedFor(dm, passArrive(dm)) + THROUGH_EXTRA, 30);
+  const want = runnerTime(mate, pt) - 0.15;
+  if (groundTimeFor(d, v0) >= want) return v0;
+  let lo = 5, hi = passArrive(d) + THROUGH_EXTRA;
+  for (let i = 0; i < 14; i++) {
+    const va = (lo + hi) / 2;
+    if (groundTimeFor(d, groundSpeedFor(d, va)) < want) hi = va; else lo = va;
+  }
+  return Math.min(Math.max(groundSpeedFor(d, lo), floor), 30);
+}
+
+// How long the runner takes to get to a spot, allowing for getting up to speed from where he is.
+function runnerTime(mate, pt) {
+  const v = sprintOf(mate);
+  const dx = pt.x - mate.x, dy = pt.y - mate.y, dl = Math.hypot(dx, dy);
+  const along = dl > 0.1 ? Math.max(0, (mate.vx * dx + mate.vy * dy) / dl) : 0;
+  return Math.max(0, dl - 0.5) / v + 0.55 * (1 - Math.min(1, along / v));
+}
+
 function throughRisk(m, p, mate, sx, sy, pt, v0) {
-  const tR = mate ? Math.max(0, Math.hypot(pt.x - mate.x, pt.y - mate.y) - 0.5) / sprintOf(mate) : 1.5;
+  const tR = mate ? runnerTime(mate, pt) : 1.5;
   const tBall = groundTimeFor(Math.hypot(pt.x - sx, pt.y - sy), v0);
   // When he can take it: once he's there and the ball is (he steps toward it, so a little early).
   const tArrive = Math.max(tR, (isFinite(tBall) ? tBall : 3) * 0.7);
@@ -178,12 +213,14 @@ function throughRisk(m, p, mate, sx, sy, pt, v0) {
   return risk;
 }
 
+// The wide quarters near the byline: outside the width of the box (give or take), in the last
+// 30 m or so. Corners included.
+export function isCrossSpot(dir, x, y) {
+  const fx = (x * dir + HL) / (2 * HL);
+  return fx > 0.71 && Math.abs(y) > PITCH.BOX_HW - 4;
+}
 export function isCrossPosition(m, p) {
-  const T = m.teams[p.team];
-  // The wide quarters near the byline: outside the width of the box (give or take), in the last
-  // 30 m or so.
-  const fx = (p.x * T.dir + HL) / (2 * HL);
-  return fx > 0.71 && Math.abs(p.y) > PITCH.BOX_HW - 4;
+  return isCrossSpot(m.teams[p.team].dir, p.x, p.y);
 }
 
 export function angleToGoal(m, p) {
@@ -228,7 +265,6 @@ export function executeKick(m, p, plan) {
     let lead = 3 + plan.power * 15;
     const room = (T.dir * HL - 3 - anchor.x) * T.dir; // don't play it out over the goal line
     if (rx * T.dir > 0.1) lead = Math.max(1.5, Math.min(lead, room / (rx * T.dir)));
-    const va = 6 + plan.power * 2; // still rolling when he gets to it, not dying in the grass
     // The gauge's spot, unless an opponent would get there first or cut it out on the way: then
     // the nearest spot (shorter, or angled off) that the runner wins.
     const ra = Math.atan2(ry, rx);
@@ -238,18 +274,16 @@ export function executeKick(m, p, plan) {
         const L = Math.max(1.5, lead * f);
         const pt = clampToPitch({ x: anchor.x + Math.cos(ra + off) * L, y: anchor.y + Math.sin(ra + off) * L }, 2);
         if ((pt.x - anchor.x) * T.dir < -0.5) continue; // never behind the runner
-        const d = Math.hypot(pt.x - sx, pt.y - sy);
-        const vaL = Math.max(va, 11 - L * 0.4); // shorter = firmer, so it isn't sitting up for him
-        const v0 = Math.min(groundSpeedFor(d, vaL), 30);
+        const v0 = throughV0(m, mate, sx, sy, pt);
         const risk = throughRisk(m, p, mate, sx, sy, pt, v0);
         const score = risk * 10 + Math.abs(L - lead) * 0.12 + Math.abs(off) * 1.5;
-        if (score < pickScore) { pickScore = score; pick = pt; pick.va = vaL; }
+        if (score < pickScore) { pickScore = score; pick = pt; pick.v0 = v0; }
       }
     }
-    if (!pick) { pick = clampToPitch({ x: anchor.x + rx * lead, y: anchor.y + ry * lead }, 2); pick.va = va; }
+    if (!pick) { pick = clampToPitch({ x: anchor.x + rx * lead, y: anchor.y + ry * lead }, 2); pick.v0 = throughV0(m, mate, sx, sy, pick); }
     tx = pick.x; ty = pick.y;
     const d = Math.hypot(tx - sx, ty - sy);
-    const v0 = Math.min(groundSpeedFor(d, pick.va), 30);
+    const v0 = pick.v0;
     const err = kickError(m, p, Math.atan2(ty - sy, tx - sx), p.a.pas) * 0.035;
     const a = Math.atan2(ty - sy, tx - sx) + gauss(m.rand) * err;
     m.kickBall(p, Math.cos(a) * v0, Math.sin(a) * v0, 0, { receiver: mate ? mate.id : -1, target: { x: tx, y: ty }, noOffside, power: plan.power, kind: 'pass', eta: groundTimeFor(d, v0), urgent: true });
@@ -286,13 +320,12 @@ export function executeKick(m, p, plan) {
   // firm enough to beat a lazy defender, soft enough to arrive under control. The receiver is
   // locked onto it and comes to meet it (see Match.updateReceiver), so it is aimed only slightly
   // ahead of where he is running.
-  const arrive = (dd) => clamp(9.5 + dd * 0.08, 10, 12.5); // firm: still moving when it gets there
   if (mate) {
     let t = 0.8;
     for (let i = 0; i < 3; i++) {
       tx = mate.x + mate.vx * t * 0.4; ty = mate.y + mate.vy * t * 0.4;
       const d = Math.hypot(tx - sx, ty - sy);
-      t = groundTimeFor(d, groundSpeedFor(d, arrive(d)));
+      t = groundTimeFor(d, groundSpeedFor(d, passArrive(d)));
       if (!isFinite(t)) t = 1.5;
     }
   } else if (plan.target) { tx = plan.target.x; ty = plan.target.y; }
@@ -300,7 +333,7 @@ export function executeKick(m, p, plan) {
     tx = sx + Math.cos(plan.ang) * 11; ty = sy + Math.sin(plan.ang) * 11;
   }
   const d = Math.hypot(tx - sx, ty - sy);
-  let v0 = Math.min(groundSpeedFor(d, arrive(d)), 29);
+  let v0 = Math.min(groundSpeedFor(d, passArrive(d)), 29);
   const err = kickError(m, p, Math.atan2(ty - sy, tx - sx), p.a.pas) * 0.028;
   const a = Math.atan2(ty - sy, tx - sx) + gauss(m.rand) * err;
   v0 *= 1 + gauss(m.rand) * err * 0.5;
@@ -314,39 +347,49 @@ export function executeKick(m, p, plan) {
   }
 }
 
-function cross(m, p, plan, noOffside) {
-  const T = m.teams[p.team];
-  const b = m.ball;
-  const side = Math.sign(p.y) || 1;
-  // Always into the box, whatever the stick says. A short press aims at the near post, a long
-  // one at the back post; up/down on the stick nudges it along the goal line.
-  const far = plan.power >= 0.5;
-  const zx = T.dir * (HL - (far ? 6.5 : 5.5));
-  const zy = (far ? -side * 5 : side * 2.5) + (Math.abs(plan.dy) > 0.3 ? Math.sign(plan.dy) * 1.5 : 0);
-  // Aimed at a teammate: whoever in or arriving in the box is best placed for that zone, at where
-  // he'll be when it arrives. With no one there, the zone itself.
+// Where a cross is aimed before any error: the near-post (short press) or back-post (long press)
+// zone, pulled toward the best-placed teammate. Pure, so the client can draw the same spot as a
+// reticle. mates: [{ id, x, y, vx, vy, gk, down }] of the crosser's team, crosser excluded.
+export const CROSS_FAR_POWER = 0.5;
+export function crossAim(dir, bx, by, far, dy, mates) {
+  const side = Math.sign(by) || 1;
+  const zx = dir * (HL - (far ? 6.5 : 5.5));
+  const zy = (far ? -side * 5 : side * 2.5) + (Math.abs(dy) > 0.3 ? Math.sign(dy) * 1.5 : 0);
   let best = null, bs = Infinity;
-  for (const id of T.players) {
-    const q = m.players[id];
-    if (q.id === p.id || q.role === 'GK' || q.state !== 'normal') continue;
-    const qx = q.x + q.vx * 0.8, qy = q.y + q.vy * 0.8;
-    if ((T.dir * HL - qx) * T.dir > PITCH.BOX_D + 4 || Math.abs(qy) > PITCH.BOX_HW + 2) continue;
+  for (const q of mates) {
+    if (q.gk || q.down) continue;
+    const qx = q.x + (q.vx || 0) * 0.8, qy = q.y + (q.vy || 0) * 0.8;
+    if ((dir * HL - qx) * dir > PITCH.BOX_D + 4 || Math.abs(qy) > PITCH.BOX_HW + 2) continue;
     const v = Math.hypot(qx - zx, qy - zy);
     if (v < bs && v < 12) { bs = v; best = q; }
   }
   let tx = zx, ty = zy;
   if (best) {
-    const d0 = Math.hypot(best.x - b.x, best.y - b.y);
+    const d0 = Math.hypot(best.x - bx, best.y - by);
     const t0 = 0.75 + d0 * 0.022;
-    // Where he's heading, pulled a little toward the zone, kept in front of goal.
     // Onto him if he's attacking that zone; toward him, but still into the zone, if he's further off.
-    tx = best.x + best.vx * t0 * 0.25; ty = best.y + best.vy * t0 * 0.25;
+    tx = best.x + (best.vx || 0) * t0 * 0.25; ty = best.y + (best.vy || 0) * t0 * 0.25;
     const w = clamp(0.95 - Math.hypot(tx - zx, ty - zy) * 0.06, 0.45, 0.85);
     tx = tx * w + zx * (1 - w); ty = ty * w + zy * (1 - w);
-    const gl = T.dir * HL;
-    if ((gl - tx) * T.dir < 3) tx = gl - T.dir * 3;
+    const gl = dir * HL;
+    if ((gl - tx) * dir < 3) tx = gl - dir * 3;
     ty = clamp(ty, -PITCH.BOX_HW + 2, PITCH.BOX_HW - 2);
   }
+  return { x: tx, y: ty, best: best ? best.id : -1 };
+}
+
+function cross(m, p, plan, noOffside) {
+  const T = m.teams[p.team];
+  const b = m.ball;
+  // Always into the box, whatever the stick says. A short press aims at the near post, a long
+  // one at the back post; up/down on the stick nudges it along the goal line.
+  const mates = T.players.filter((id) => id !== p.id).map((id) => {
+    const q = m.players[id];
+    return { id, x: q.x, y: q.y, vx: q.vx, vy: q.vy, gk: q.role === 'GK', down: q.state !== 'normal' };
+  });
+  const aim = crossAim(T.dir, b.x, b.y, plan.power >= CROSS_FAR_POWER, plan.dy, mates);
+  let tx = aim.x, ty = aim.y;
+  const best = aim.best >= 0 ? m.players[aim.best] : null;
   // Delivery quality: the landing spot is off by about 1 m for a fine passer, 3 m for a poor one,
   // more under pressure or off balance.
   const err = kickError(m, p, Math.atan2(ty - b.y, tx - b.x), p.a.pas);
@@ -375,7 +418,7 @@ function shoot(m, p, plan) {
   if (plan.restart === 'penalty') aimY = Math.abs(plan.dy) > 0.3 ? Math.sign(plan.dy) * (GOAL_HW - 0.7) : (m.rand() - 0.5) * 1.2;
   const err = kickError(m, p, Math.atan2(aimY - b.y, gx - b.x), p.a.sho) * (plan.first ? 1.25 : 1);
   // CPU shooters pick their spot perfectly through the cone, so they get more spread than a person.
-  const cpuSpread = m.isHuman(p.team) ? 1 : 2.5;
+  const cpuSpread = m.isHuman(p.team) ? 1 : 2.8;
   const sigmaY = (0.35 + distG * 0.065) * err * cpuSpread + (power > 0.85 ? (power - 0.85) * 4 : 0);
   aimY += gauss(m.rand) * sigmaY;
   let h = 0.1 + Math.pow(power, 1.8) * 3.1 * (0.72 + distG / 60) + gauss(m.rand) * (0.22 + distG * 0.02) * err;

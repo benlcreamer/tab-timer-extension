@@ -371,6 +371,7 @@ export class Renderer {
     ctx.fillStyle = `rgba(0,0,0,${0.35 - Math.min(0.2, s.ball.z * 0.04)})`;
     ctx.beginPath(); ctx.ellipse(bs.x + s.ball.z * bs.s * 0.06, bs.y, Math.max(2, bs.s * 0.13), Math.max(1, bs.s * 0.06), 0, 0, Math.PI * 2); ctx.fill();
 
+    if (ui.crossAim) this.drawCrossAim(s, ui.crossAim, CURSOR_COL[ui.mySeat]);
     for (const it of items) {
       if (it.ball) this.drawBall(s);
       else this.drawPlayer(s, it.i);
@@ -386,6 +387,7 @@ export class Renderer {
     }
     if (ui.passTarget >= 0) this.drawPassTarget(s, ui.passTarget, CURSOR_COL[ui.mySeat]);
     if (ui.shotAim) this.drawShotAim(s, ui.shotAim, CURSOR_COL[ui.mySeat]);
+    if (ui.crossAim) this.drawCrossLabel(ui.crossAim, CURSOR_COL[ui.mySeat]);
   }
 
   // Four faint shadows, one from each floodlight pylon, plus a darker contact patch under the feet.
@@ -566,6 +568,58 @@ export class Renderer {
     ctx.beginPath(); ctx.arc(to.x, to.y, r, 0, Math.PI * 2); ctx.stroke();
     ctx.strokeStyle = col;
     ctx.beginPath(); ctx.moveTo(to.x - r * 1.5, to.y); ctx.lineTo(to.x + r * 1.5, to.y); ctx.moveTo(to.x, to.y - r * 1.5); ctx.lineTo(to.x, to.y + r * 1.5); ctx.stroke();
+    ctx.restore();
+  }
+
+  // Cross / corner reticle: a target ring on the grass where it will come down, the flight drawn
+  // as a dotted arc, and NEAR / BACK POST to say which the gauge has picked.
+  drawCrossAim(s, aim, col) {
+    const ctx = this.ctx;
+    const b = s.ball;
+    const pulse = 0.9 + 0.1 * Math.sin((this.time || 0) * 10);
+    const d = Math.hypot(aim.x - b.x, aim.y - b.y);
+    const apex = 2.2 + d * 0.11;
+    ctx.save();
+    ctx.fillStyle = col; ctx.globalAlpha = 0.65;
+    for (let k = 1; k < 18; k++) {
+      const u = k / 18;
+      const q = this.P(b.x + (aim.x - b.x) * u, b.y + (aim.y - b.y) * u, 0.3 + 4 * apex * u * (1 - u));
+      ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(1.2, q.s * 0.05), 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    const c = this.P(aim.x, aim.y, 0);
+    const rx = Math.max(16, c.s * 1.8 * pulse), ry = Math.max(6, c.s * 0.7 * pulse);
+    ctx.fillStyle = col; ctx.globalAlpha = 0.18;
+    ctx.beginPath(); ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath(); ctx.ellipse(c.x, c.y + 1, rx, ry, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.lineWidth = 2.5; ctx.strokeStyle = '#fff';
+    ctx.beginPath(); ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = col; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.ellipse(c.x, c.y, rx * 0.45, ry * 0.45, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(c.x - rx * 1.3, c.y); ctx.lineTo(c.x - rx * 0.7, c.y);
+    ctx.moveTo(c.x + rx * 0.7, c.y); ctx.lineTo(c.x + rx * 1.3, c.y);
+    ctx.moveTo(c.x, c.y - ry * 1.3); ctx.lineTo(c.x, c.y - ry * 0.7);
+    ctx.moveTo(c.x, c.y + ry * 0.7); ctx.lineTo(c.x, c.y + ry * 1.3);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // NEAR / BACK POST tag over the reticle, drawn above the players so it stays readable.
+  drawCrossLabel(aim, col) {
+    const ctx = this.ctx;
+    const t = this.P(aim.x, aim.y, 3.0), c = this.P(aim.x, aim.y, 0);
+    const label = aim.far ? 'BACK POST' : 'NEAR POST';
+    ctx.save();
+    ctx.font = `700 ${Math.round(clamp(c.s * 0.55, 11, 15))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const w = ctx.measureText(label).width + 12, h = Math.round(clamp(c.s * 0.55, 11, 15)) + 8;
+    ctx.fillStyle = 'rgba(10,20,15,0.78)';
+    ctx.beginPath(); ctx.roundRect(t.x - w / 2, t.y - h / 2, w, h, 4); ctx.fill();
+    ctx.fillStyle = col; ctx.fillRect(t.x - w / 2, t.y + h / 2 - 2, w, 2);
+    ctx.fillStyle = '#fff'; ctx.fillText(label, t.x, t.y);
     ctx.restore();
   }
 
