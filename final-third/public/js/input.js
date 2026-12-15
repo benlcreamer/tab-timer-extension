@@ -3,6 +3,7 @@
 // Power gauges are measured here, on the player's own machine, so the gauge is instant even online.
 
 import { BTN, BTN_COUNT, CHARGE_FULL } from '../shared/constants.js';
+import { local } from './store.js';
 
 export const LAYOUTS = {
   wasd: {
@@ -23,11 +24,13 @@ const PAD_BTN = { [BTN.PASS]: [0], [BTN.LOB]: [1], [BTN.SHOOT]: [2], [BTN.THROUG
 
 export class InputController {
   constructor() {
-    this.layoutId = localStorage.getItem('ft.layout') || 'wasd';
+    this.layoutId = local.get('ft.layout') || 'wasd';
     this.keys = new Set();
+    this.tapped = new Set(); // keys pressed since the last poll, so a press and release inside one frame still counts
     this.held = new Array(BTN_COUNT).fill(false);
     this.downAt = new Array(BTN_COUNT).fill(0);
     this.queue = [];
+    this.touch = { mx: 0, my: 0, btn: new Array(BTN_COUNT).fill(false), tap: new Array(BTN_COUNT).fill(false) }; // fed by TouchPad
     this.pauseRequested = false;
     this.enabled = true;
     this.padIndex = -1;
@@ -46,7 +49,7 @@ export class InputController {
   setLayout(id) {
     if (!LAYOUTS[id]) return;
     this.layoutId = id;
-    localStorage.setItem('ft.layout', id);
+    local.set('ft.layout', id);
     this.releaseAll();
   }
 
@@ -59,10 +62,10 @@ export class InputController {
     for (const k of Object.values(L.btn)) if (k.includes(e.code)) mine = true;
     if (!mine) return;
     if (this.enabled) e.preventDefault();
-    if (down) this.keys.add(e.code); else this.keys.delete(e.code);
+    if (down) { this.keys.add(e.code); if (this.enabled) this.tapped.add(e.code); } else this.keys.delete(e.code);
   }
 
-  releaseAll() { this.keys.clear(); }
+  releaseAll() { this.keys.clear(); this.tapped.clear(); this.touch.btn.fill(false); this.touch.tap.fill(false); }
 
   pad() {
     if (!navigator.getGamepads) return null;
@@ -90,12 +93,14 @@ export class InputController {
       if (pause && !this.lastPadPause) this.pauseRequested = true;
       this.lastPadPause = pause;
     }
+    if (this.touch.mx || this.touch.my) { mx = this.touch.mx; my = this.touch.my; }
     const ml = Math.hypot(mx, my);
     if (ml > 1) { mx /= ml; my /= ml; }
 
     let heldMask = 0;
     for (let b = 0; b < BTN_COUNT; b++) {
-      const isDown = this.enabled && (any(L.btn[b] || []) || (PAD_BTN[b] || []).some(padDown));
+      const tap = (L.btn[b] || []).some((c) => this.tapped.has(c)) || this.touch.tap[b];
+      const isDown = this.enabled && (tap || any(L.btn[b] || []) || (PAD_BTN[b] || []).some(padDown) || this.touch.btn[b]);
       if (isDown && !this.held[b]) { this.held[b] = true; this.downAt[b] = now; this.queue.push([b, 0, 0]); }
       else if (!isDown && this.held[b]) {
         this.held[b] = false;
@@ -104,6 +109,7 @@ export class InputController {
       }
       if (this.held[b]) heldMask |= 1 << b;
     }
+    this.tapped.clear(); this.touch.tap.fill(false);
     const ev = this.queue;
     this.queue = [];
     if (!this.enabled) { mx = 0; my = 0; }

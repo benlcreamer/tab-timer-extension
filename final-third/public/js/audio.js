@@ -1,8 +1,10 @@
 // Procedural sound: crowd bed, kicks, whistles, post, goal roar. No audio files needed.
+import { local } from './store.js';
+
 export class Audio {
   constructor() {
     this.ctx = null;
-    this.muted = localStorage.getItem('ft.muted') === '1';
+    this.muted = local.get('ft.muted') === '1';
   }
 
   unlock() {
@@ -19,7 +21,7 @@ export class Audio {
 
   setMuted(m) {
     this.muted = m;
-    localStorage.setItem('ft.muted', m ? '1' : '0');
+    local.set('ft.muted', m ? '1' : '0');
     if (this.master) this.master.gain.value = m ? 0 : 0.8;
   }
 

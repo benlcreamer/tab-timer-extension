@@ -16,6 +16,7 @@ export class Renderer {
     this.c = canvas;
     this.ctx = canvas.getContext('2d');
     this.camX = 0; this.camY = 0;
+    this.touch = false; // set by the touch pad: moves HUD pieces out from under the thumbs
     this.setup = null;
     this.fade = 0;
     this.shake = 0;
@@ -517,22 +518,24 @@ export class Renderer {
       ctx.font = '600 14px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
       ctx.fillStyle = 'rgba(9,13,24,0.75)';
       const w = ctx.measureText(this.caption).width + 20;
-      roundRect(ctx, 16, this.H - 84, w, 26, 6); ctx.fill();
-      ctx.fillStyle = '#f1f5f9'; ctx.fillText(this.caption, 26, this.H - 71);
+      const cy = this.touch ? 98 : this.H - 84; // touch: keep clear of the thumbs
+      roundRect(ctx, 16, cy, w, 26, 6); ctx.fill();
+      ctx.fillStyle = '#f1f5f9'; ctx.fillText(this.caption, 26, cy + 13);
     }
     if (ui.mySeat != null && s.cursors[ui.mySeat] >= 0) {
       const meta = T[ui.mySeat].players[s.cursors[ui.mySeat] % 11];
       const st = s.stamina[ui.mySeat] / 100;
+      const by = this.touch ? 56 : this.H - 50;
       ctx.fillStyle = 'rgba(9,13,24,0.75)';
-      roundRect(ctx, 16, this.H - 50, 190, 34, 6); ctx.fill();
+      roundRect(ctx, 16, by, 190, 34, 6); ctx.fill();
       ctx.fillStyle = CURSOR_COL[ui.mySeat];
-      ctx.fillRect(22, this.H - 44, 4, 22);
+      ctx.fillRect(22, by + 6, 4, 22);
       ctx.font = '700 13px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
       ctx.fillStyle = '#f8fafc';
-      ctx.fillText(`${meta.num}  ${meta.name}`, 32, this.H - 39);
-      ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fillRect(32, this.H - 28, 160, 5);
+      ctx.fillText(`${meta.num}  ${meta.name}`, 32, by + 11);
+      ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fillRect(32, by + 22, 160, 5);
       ctx.fillStyle = st > 0.5 ? '#4ade80' : st > 0.25 ? '#facc15' : '#f87171';
-      ctx.fillRect(32, this.H - 28, 160 * st, 5);
+      ctx.fillRect(32, by + 22, 160 * st, 5);
     }
     this.drawRadar(s, ui);
     if (ui.hint) {
@@ -546,8 +549,9 @@ export class Renderer {
 
   drawRadar(s, ui) {
     const ctx = this.ctx;
-    const w = 190, h = 124;
-    const x = this.W - w - 16, y = this.H - h - 16;
+    // Touch screens: smaller, top-centre, so the on-screen buttons don't cover it.
+    const w = this.touch ? 130 : 190, h = this.touch ? 85 : 124;
+    const x = this.touch ? (this.W - w) / 2 : this.W - w - 16, y = this.touch ? 10 : this.H - h - 16;
     ctx.fillStyle = 'rgba(9,13,24,0.6)';
     roundRect(ctx, x - 4, y - 4, w + 8, h + 8, 6); ctx.fill();
     ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1;

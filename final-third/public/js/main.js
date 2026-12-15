@@ -8,12 +8,17 @@ import { Renderer } from './render.js';
 import { InputController, LAYOUTS, controlsHelp } from './input.js';
 import { Audio } from './audio.js';
 import { Net } from './net.js';
+import { TouchPad } from './touch.js';
+import { local } from './store.js';
 
 const $ = (sel) => document.querySelector(sel);
 const canvas = $('#game');
 const renderer = new Renderer(canvas);
 const input = new InputController();
 const audio = new Audio();
+new TouchPad(input, renderer);
+// The single-file build (npm run build) has no server behind it, so online play is unavailable.
+const STANDALONE = !!globalThis.FT_STANDALONE;
 window.addEventListener('resize', () => renderer.resize());
 for (const ev of ['pointerdown', 'keydown']) window.addEventListener(ev, () => audio.unlock(), { capture: true });
 
@@ -26,6 +31,7 @@ function show(name) {
   for (const s of screens) $(`#scr-${s}`).hidden = s !== name;
   $('#overlay').hidden = !name;
   input.enabled = !name;
+  document.body.classList.toggle('playing', !name);
 }
 
 // --- Team pickers ------------------------------------------------------------------------------
@@ -55,17 +61,17 @@ function teamCard(el, id) {
 
 function setupSelectScreen() {
   const home = $('#sel-home'), away = $('#sel-away');
-  fillTeamSelect(home, localStorage.getItem('ft.home') || 'arf');
-  fillTeamSelect(away, localStorage.getItem('ft.away') || 'lvh');
+  fillTeamSelect(home, local.get('ft.home') || 'arf');
+  fillTeamSelect(away, local.get('ft.away') || 'lvh');
   const upd = () => { teamCard($('#card-home'), home.value); teamCard($('#card-away'), away.value); };
   home.onchange = away.onchange = upd;
   upd();
   const diff = $('#sel-diff');
   diff.innerHTML = DIFFICULTY.map((d, i) => `<option value="${i}">${d}</option>`).join('');
-  diff.value = localStorage.getItem('ft.diff') || '1';
+  diff.value = local.get('ft.diff') || '1';
   const mins = $('#sel-mins');
   mins.innerHTML = MATCH_MINUTES.map((m) => `<option value="${m}">${m} minutes</option>`).join('');
-  mins.value = localStorage.getItem('ft.mins') || '6';
+  mins.value = local.get('ft.mins') || '6';
 }
 
 function setupControlsScreen() {
@@ -345,7 +351,10 @@ function leaveGame() {
 // --- Wiring ------------------------------------------------------------------------------------
 $('#btn-cpu').onclick = () => { setupSelectScreen(); show('select'); };
 $('#btn-online').onclick = () => {
-  if (!Net.available()) { notice('Online play', 'Open the game from the Node server (npm start) to play online.'); return; }
+  if (STANDALONE || !Net.available()) {
+    notice('Online play', 'This copy of the game has no server behind it, so it plays the CPU only. To play a friend, run the game server on your computer or host it online: see "Play a friend online" in the README.');
+    return;
+  }
   startOnline();
 };
 $('#btn-controls').onclick = () => { setupControlsScreen(); show('controls'); };
@@ -355,8 +364,8 @@ for (const b of document.querySelectorAll('[data-back]')) b.onclick = () => { if
 $('#btn-kickoff').onclick = () => {
   const home = $('#sel-home').value, away = $('#sel-away').value;
   const difficulty = Number($('#sel-diff').value), minutes = Number($('#sel-mins').value);
-  localStorage.setItem('ft.home', home); localStorage.setItem('ft.away', away);
-  localStorage.setItem('ft.diff', String(difficulty)); localStorage.setItem('ft.mins', String(minutes));
+  local.set('ft.home', home); local.set('ft.away', away);
+  local.set('ft.diff', difficulty); local.set('ft.mins', minutes);
   audio.unlock();
   game = new LocalGame({ home, away, difficulty, minutes, diffLabel: `vs CPU · ${DIFFICULTY[difficulty]}` });
   show(null);
@@ -401,7 +410,7 @@ function drawAttract(dt) {
 }
 
 const params = new URLSearchParams(location.search);
-if (params.get('room') && Net.available()) startOnline(params.get('room').toUpperCase());
+if (params.get('room') && !STANDALONE && Net.available()) startOnline(params.get('room').toUpperCase());
 else show('main');
 requestAnimationFrame(loop);
 

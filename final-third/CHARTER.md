@@ -26,13 +26,13 @@ The target is the **feel of the controls and the shape of the match**, not a cop
 ## 3. Scope
 
 **In (v1, built):**
-- Quick match vs CPU: 28 fictional clubs, 3 difficulties, 4/6/10-minute matches.
+- Quick match vs CPU: 28 fictional clubs, 3 difficulties, 4/6/10-minute matches. Also shipped as a single HTML file that runs offline with no install.
 - Online 1v1 by link: create a match, share the URL, both pick clubs and ready up.
-- Keyboard (two layouts) and standard gamepads.
+- Keyboard (two layouts), standard gamepads, and on-screen touch controls for phones and tablets.
 - Procedural crowd and kick sounds (no audio files).
 - Automated tests: simulation rules, determinism, input fuzzing, server rooms, reconnects.
 
-**Out (v1):** accounts, matchmaking with strangers, rankings, leagues or cups as playable modes, tactics editor, substitutions, replays, mobile touch controls, 3D graphics, commentary audio, real licences.
+**Out (v1):** accounts, matchmaking with strangers, rankings, leagues or cups as playable modes, tactics editor, substitutions, replays, 3D graphics, commentary audio, real licences.
 
 ## 4. Licensing approach
 
@@ -86,7 +86,7 @@ Measured with `npm run simulate` (10 CPU-vs-CPU matches, 6 minutes, Professional
 | Corners per match | 6–10 | 0.8 | **Not met** |
 | Offsides per match (CPU) | 1–4 | 0 | **Not met**: CPU never plays offside passes, and its runners rarely stray |
 | Online: two browsers can play, reconnect, third player refused | Works | Works (automated + manual browser test) | Met locally; **not yet tested over the internet** |
-| Runs in a current desktop browser with no console errors | Yes | Yes (headless Chromium) | Met; Firefox/Safari **untested** |
+| Runs in a current browser with no console errors | Yes | Yes (headless Chromium, desktop and emulated phones) | Met; real Firefox/Safari and real phones **untested** |
 
 The "Not met" rows are tuning work, not architecture problems. They are the first items in the roadmap.
 

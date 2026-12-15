@@ -1,4 +1,6 @@
 // Thin WebSocket client with seat-token reconnects.
+import { session } from './store.js';
+
 export class Net {
   constructor(handlers) {
     this.h = handlers;
@@ -18,7 +20,7 @@ export class Net {
   connect(room = null) {
     this.closedByUser = false;
     this.room = room;
-    if (room) this.token = sessionStorage.getItem(`ft.token.${room}`);
+    if (room) this.token = session.get(`ft.token.${room}`);
     this.open();
   }
 
@@ -38,7 +40,7 @@ export class Net {
       if (m.t === 'pong') { const r = performance.now() - m.c; this.rtt = this.rtt ? this.rtt * 0.7 + r * 0.3 : r; return; }
       if (m.t === 'joined') {
         this.room = m.room; this.token = m.token;
-        sessionStorage.setItem(`ft.token.${m.room}`, m.token);
+        session.set(`ft.token.${m.room}`, m.token);
       }
       this.h.onMessage?.(m);
     };

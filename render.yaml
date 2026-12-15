@@ -1,0 +1,11 @@
+# Render Blueprint for the Final Third game server (free web service with WebSockets).
+# Render: New > Blueprint > pick this repository. The game then lives at https://<name>.onrender.com
+services:
+  - type: web
+    name: final-third
+    runtime: node
+    rootDir: final-third
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    healthCheckPath: /healthz

@@ -4,17 +4,33 @@ A browser football game with PES-style controls: gauge passing, through balls, c
 
 All clubs, players and leagues are fictional. See [CHARTER.md](CHARTER.md) for the project's goals, scope, licensing approach, architecture and roadmap.
 
-## Run it
+## Play it
 
-Requires Node 18 or newer.
+### 1. Right now, vs the CPU: one file, nothing to install
 
-```bash
-cd final-third
-npm install
-npm start          # http://localhost:3000
-```
+Download [`dist/final-third.html`](dist/final-third.html) (on GitHub: open it, then **Download raw file**) and double-click it. It opens in your browser and plays offline. Keyboard, gamepad or touch screen all work. This copy can't play online.
 
-`PORT=8080 npm start` changes the port. `npm run dev` restarts the server when files change.
+### 2. On your computer, with online play
+
+1. Install [Node.js](https://nodejs.org/en/download) (the LTS version) if you don't have it.
+2. Get the code: on GitHub, **Code → Download ZIP**, then unzip it.
+3. Open the `final-third` folder and double-click the launcher for your system:
+   - **Mac:** `start-mac.command`. The first time, macOS may block it as coming from an unidentified developer: right-click it, choose **Open**, then **Open** again.
+   - **Windows:** `start-windows.bat`. If SmartScreen appears, choose **More info → Run anyway**.
+   - **Linux:** `./start-linux.sh`
+4. The first run installs the server (a few seconds), then the game opens in your browser. Keep the black window open while you play; close it to stop.
+
+From a terminal it's `cd final-third && npm install && npm start`, then open http://localhost:3000. With port 3000 busy, the server moves to the next free port and prints the address. `PORT=8080 npm start` pins a port.
+
+### 3. A permanent link to send friends
+
+Host the server for free on [Render](https://render.com) (sign in with GitHub):
+
+1. **New → Web Service**, pick this repository and the branch with the game.
+2. Root directory `final-third`, build command `npm install --omit=dev`, start command `npm start`, instance type **Free**.
+3. Deploy. Your game lives at `https://<name>.onrender.com`; online links you create there work for anyone.
+
+The repository also has a `render.yaml`, so **New → Blueprint** sets the same thing up in one step from the default branch. Free Render services sleep after about 15 idle minutes, so the first visit after a break takes up to a minute to load.
 
 ## Play a friend online
 
@@ -22,13 +38,11 @@ npm start          # http://localhost:3000
 2. Send the link. Your friend opens it, you both pick a club and press **Ready**.
 3. If either of you reloads or drops, opening the same tab again reclaims your seat. The match waits up to 90 seconds.
 
-Your friend has to be able to reach the server, so `localhost` only works on your own machine. Options:
+Your friend has to be able to reach the server:
 
-- **Same Wi-Fi:** share `http://<your-computer's-LAN-IP>:3000`.
-- **Tunnel from your machine:** install [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) and run `cloudflared tunnel --url http://localhost:3000` (or use `ngrok http 3000`). It prints a public HTTPS address. Open the game from that address so the links you share use it too.
-- **Host it:** any Node host that supports WebSockets (Render, Railway, Fly.io…). Set the root directory to `final-third`, build command `npm install`, start command `npm start`. The server reads `PORT` from the environment.
-
-The vs-CPU game also works on a static host: copy `shared/` into `public/shared/` and serve `public/`. Online play needs the Node server.
+- **Hosted on Render (option 3):** any link works for anyone.
+- **Running on your computer (option 2), same Wi-Fi:** the server window prints an address like `http://192.168.1.20:3000`. Your friend opens that, or you create the match from that address so the link uses it.
+- **Running on your computer, friend elsewhere:** install [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) and run `cloudflared tunnel --url http://localhost:3000` (or use `ngrok http 3000`). It prints a public HTTPS address. Open the game from that address so the links you share use it too.
 
 ## Controls
 
@@ -43,6 +57,8 @@ The vs-CPU game also works on a static host: copy `shared/` into `public/shared/
 | Sprint | R1 / R2 | O, Left Shift or Space | Left Shift or E |
 | Pause | Options | Esc or P | Esc or P |
 
+On a phone or tablet, on-screen controls appear during play: drag anywhere on the left half to move, use ✕ ○ □ △, L1 and R1 on the right, and ❚❚ to pause. Hold the device sideways.
+
 Hold a kick button to fill the gauge: it sets distance for passes and power and height for shots. Pressing before the ball reaches you plays it first time. Crosses go to the near post, the penalty spot or the far post depending on the gauge. Xbox and other standard-mapped pads use the same positions (A = ✕, B = ○, X = □, Y = △).
 
 ## Develop
@@ -50,6 +66,7 @@ Hold a kick button to fill the gauge: it sets distance for passes and power and 
 ```bash
 npm test             # simulation rules, determinism, input fuzzing, server rooms and reconnects
 npm run simulate     # 10 CPU-vs-CPU matches with balance stats (goals, pass %, shots, set pieces)
+npm run build        # rebuilds dist/final-third.html, the single-file vs-CPU game
 ```
 
 - `shared/`: the match simulation. It is the same code in the browser (vs CPU) and on the server (online).

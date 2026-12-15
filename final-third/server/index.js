@@ -3,7 +3,9 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
 import { WebSocketServer } from 'ws';
 import { Room } from './room.js';
 import { DT } from '../shared/constants.js';
@@ -55,6 +57,7 @@ function serveStatic(req, res) {
 export function createServer() {
   const server = http.createServer(serveStatic);
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 });
+  wss.on('error', () => {}); // listen errors are re-emitted here; the http server's handler deals with them
 
   wss.on('connection', (ws) => {
     let room = null, seat = -1;
@@ -122,8 +125,38 @@ export function createServer() {
   return { server, wss, rooms };
 }
 
+// Opens the game in the default browser (used by the double-click launchers via --open).
+function openBrowser(url) {
+  const [cmd, args] = process.platform === 'darwin' ? ['open', [url]]
+    : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : ['xdg-open', [url]];
+  try { spawn(cmd, args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref(); } catch { /* no browser to open */ }
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const port = Number(process.env.PORT || 3000);
+  const fixed = !!process.env.PORT; // with PORT set (hosting), never move to another port
+  const first = Number(process.env.PORT || 3000);
   const { server } = createServer();
-  server.listen(port, () => console.log(`Final Third running on http://localhost:${port}`));
+  const tryListen = (port, triesLeft) => {
+    const onError = (e) => {
+      server.off('listening', onListening);
+      if (e.code === 'EADDRINUSE' && !fixed && triesLeft > 0) { tryListen(port + 1, triesLeft - 1); return; }
+      console.error(e.code === 'EADDRINUSE'
+        ? `Port ${port} is already in use. Is Final Third already running in another window?` : `Could not start: ${e.message}`);
+      process.exit(1);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      const url = `http://localhost:${port}`;
+      console.log(`Final Third is running. Open ${url} in your browser.`);
+      const lan = Object.values(os.networkInterfaces()).flat()
+        .filter((n) => n && n.family === 'IPv4' && !n.internal).map((n) => `http://${n.address}:${port}`);
+      if (lan.length) console.log(`Friends on the same Wi-Fi can open: ${lan.join('  or  ')}`);
+      console.log('Keep this window open while you play. Press Ctrl+C to stop.');
+      if (process.argv.includes('--open')) openBrowser(url);
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(port);
+  };
+  tryListen(first, 10);
 }
