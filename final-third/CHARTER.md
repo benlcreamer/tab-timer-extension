@@ -97,7 +97,7 @@ Measured with `npm run simulate` (CPU-vs-CPU, 6 minutes, Professional; 10 matche
 | Shots on target ratio | 30–45% | 49% (7.8 of 16.0, 40 matches) | **Not met**: shooters still miss too little |
 | Corners per match | 6–10 | 0.7 | **Not met** |
 | Offsides per match (CPU) | 1–4 | 0.4 | **Not met**: CPU rarely plays offside passes, and its runners rarely stray |
-| Control behaviour (pass targeting by hold, receiver lock and movement, through-ball lead, pace and avoidance, finishing cone, crosses and the cross reticle, pressing, bouncing-ball control, cross and long-ball lock, aerial duels, back line, goal-kick shape, auto-switch, automatic keeper and late dive) | Covered by tests | 30 tests in `test/control.test.js` | Met |
+| Control behaviour (pass targeting by hold, receiver lock and movement, through-ball lead, pace and avoidance, finishing cone, crosses and the cross reticle, pressing, bouncing-ball control, cross and long-ball lock, aerial duels, back line, goal-kick shape, auto-switch, automatic keeper and late dive) | Covered by tests | 28 tests in `test/control.test.js` | Met |
 | Online: two browsers can play, reconnect, third player refused | Works | Works (automated + manual browser test) | Met locally; **not yet tested over the internet** |
 | Runs in a current browser with no console errors | Yes | Yes (headless Chromium, desktop and emulated phones) | Met; real Firefox/Safari and real phones **untested** |
 | Frame cost of the renderer | Under 16 ms | 9 ms at 1280×720 in software-rendered headless Chromium (was 6.6 ms before the new figures and pitch); GPU-accelerated browsers not measured | Met on that test; slower machines untested |
