@@ -155,7 +155,6 @@ export class Match {
     for (const p of this.players) p.humanCtl = false;
     for (let t = 0; t < 2; t++) if (this.teams[t].human) { this.autoCursor(t); this.applyHuman(t, inputs[t]); }
     if (this.phase !== PHASE.PLAY) return; // a human action (e.g. foul) stopped play
-    this.autoSwitchLoose();
     for (const p of this.players) {
       if (p.humanCtl || p.state !== 'normal') continue;
       if (p.role === 'GK') ai.keeper(this, p);
@@ -203,7 +202,11 @@ export class Match {
       if (btn === BTN.SWITCH) { if (kind === 0) this.switchCursor(t); continue; }
       if (btn > BTN.THROUGH) continue;
       const c = this.players[T.cursor];
+      // A button pressed while defending (holding ✕ to press, say) does nothing when it's let go
+      // after you've won the ball: playing it needs a fresh press.
+      if (kind === 0) (T.armed || (T.armed = []))[btn] = !defending;
       if (owner && owner.id === c.id) {
+        if (kind === 1 && T.armed && T.armed[btn] === false) { T.armed[btn] = true; continue; }
         if (kind === 1) {
           let type = KICK_TYPES[btn];
           if (b.hands && type === 'shoot') type = 'lob';
@@ -268,6 +271,27 @@ export class Match {
     if (b.owner < 0 && this.recv && this.recv.id === c.id && this.recv.pt) {
       ai.receive(this, c, this.receiverPoint(c, ml > 0.2 ? mx : 0, ml > 0.2 ? my : 0));
       return;
+    }
+    // Loose ball: point him at it (or leave the stick if he's the one closest to it) and he locks
+    // on, running to the first point he can get it at chest height or below and bringing it down.
+    if (b.owner < 0 && !b.hands && (b.receiver < 0 || this.players[b.receiver].team !== t)) {
+      const pt = this.looseTarget(c);
+      if (pt) {
+        const d = Math.hypot(pt.x - c.x, pt.y - c.y);
+        const toPt = Math.atan2(pt.y - c.y, pt.x - c.x), toBall = Math.atan2(b.y - c.y, b.x - c.x);
+        const sa = Math.atan2(my, mx);
+        const want = ml > 0.2
+          ? Math.min(Math.abs(angDiff(sa, toPt)), Math.abs(angDiff(sa, toBall))) < 1.0
+          : b.receiver < 0 && (this.chaser[t] === c.id || Math.hypot(b.x - c.x, b.y - c.y) < 8);
+        if (want) {
+          if (d < 0.25) { c.dvx = 0; c.dvy = 0; return; }
+          const need = d / Math.max(0.15, pt.t - 0.08);
+          const sp = sprint ? ai.sprintSpeed(c) : Math.min(ai.sprintSpeed(c), Math.max(need, ai.jogSpeed(c) * 0.8));
+          c.dvx = (pt.x - c.x) / d * sp; c.dvy = (pt.y - c.y) / d * sp;
+          c.sprint = sp > ai.jogSpeed(c);
+          return;
+        }
+      }
     }
     // Other balls aimed at him (crosses, runs in behind): hands-off until the stick is touched.
     if (ml < 0.15 && b.owner < 0 && (b.receiver === c.id || (c.runTo && c.runTo.t > 0))) { c.humanCtl = false; return; }
@@ -345,6 +369,17 @@ export class Match {
       return best;
     }
     return r.pt;
+  }
+
+  // The first point on a loose ball's path he can reach with it at chest height or below.
+  looseTarget(c) {
+    const v = ai.sprintSpeed(c) * 0.95;
+    const path = this.ballPath;
+    for (const s of path) {
+      if (s.z > 1.7) continue;
+      if (Math.hypot(s.x - c.x, s.y - c.y) - 0.5 <= v * Math.max(0, s.t - 0.1)) return s;
+    }
+    return path.length ? path[path.length - 1] : null;
   }
 
   crossLocked(t, c) {
@@ -470,35 +505,6 @@ export class Match {
     if (best >= 0) { T.cursor = best; T.switchCd = 0.6; T.manualSeq = this.touchSeq; }
   }
 
-  autoSwitch(t, minGain) {
-    const T = this.teams[t];
-    if (!this.validCursor(T)) { T.cursor = this.nearestToBall(t); return; }
-    const b = this.ball;
-    const cur = this.players[T.cursor];
-    const best = this.nearestToBall(t);
-    if (best < 0) return;
-    const q = this.players[best];
-    if (Math.hypot(cur.x - b.x, cur.y - b.y) - Math.hypot(q.x - b.x, q.y - b.y) > minGain) T.cursor = best;
-  }
-
-  autoSwitchLoose() {
-    const b = this.ball;
-    if (b.owner >= 0) return;
-    for (const T of this.teams) {
-      if (!T.human || T.switchCd > 0 || T.manualSeq === this.touchSeq) continue;
-      if (this.crossLocked(T.index, this.players[T.cursor])) continue;
-      const ch = this.chaser[T.index];
-      if (ch < 0 || ch === T.cursor || this.players[ch].role === 'GK' || b.receiver === T.cursor) continue;
-      const pt = this.chasePt[T.index];
-      if (!pt) continue;
-      const cur = this.players[T.cursor];
-      const q = this.players[ch];
-      if (Math.hypot(cur.x - pt.x, cur.y - pt.y) - Math.hypot(q.x - pt.x, q.y - pt.y) > 6) {
-        T.cursor = ch; T.switchCd = 1.0;
-      }
-    }
-  }
-
   // --- Receiving and cursor management -------------------------------------------------------
   // A pass is locked onto its receiver: each tick he is sent to the earliest point on the ball's
   // path he can reach comfortably, and teammates leave it to him. Opponents can still cut it out.
@@ -535,64 +541,34 @@ export class Match {
     this.chaser[r.team] = p.id; this.chasePt[r.team] = r.pt; this.chaseT[r.team] = r.pt.t;
   }
 
-  // Human teams' cursor while defending: follow the best-placed defender, unless the player
-  // switched by hand (that choice holds until the ball is next touched). An opponent's pass or
-  // shot always switches: to whoever can cut the pass out or reach the receiver, or to the
-  // defender best placed to block the shot.
+  // Human teams' cursor while defending is semi-manual: it only moves by itself when the
+  // opponent passes (to the defender nearest the man it's going to) or crosses (the cross lock).
+  // Otherwise it stays where you put it; L1 switches.
   autoCursor(t) {
     const T = this.teams[t];
-    const b = this.ball;
     if (!this.validCursor(T)) T.cursor = this.nearestToBall(t);
     const ev = T.autoEvent;
-    if (ev) {
-      T.autoEvent = null;
-      if (ev === 'cross' && this.crossFlight) {
-        const id = this.crossDefender(t);
-        if (id >= 0) { T.cursor = id; T.switchCd = 0.6; this.crossFlight.lock = id; }
-        return;
-      }
-      const id = ev === 'shot' ? this.blocker(t) : this.interceptor(t);
-      if (id >= 0 && id !== T.cursor) { T.cursor = id; T.switchCd = 0.45; }
+    if (!ev) return;
+    T.autoEvent = null;
+    if (ev === 'cross' && this.crossFlight) {
+      const id = this.crossDefender(t);
+      if (id >= 0) { T.cursor = id; T.switchCd = 0.6; this.crossFlight.lock = id; }
       return;
     }
-    const owner = b.owner >= 0 ? this.players[b.owner] : null;
-    if (!owner || owner.team === t || b.hands || T.switchCd > 0 || T.manualSeq === this.touchSeq) return;
-    const cur = this.players[T.cursor];
-    if (cur.state !== 'normal') return;
-    const score = (p) => Math.hypot(p.x - owner.x, p.y - owner.y) - ((p.x - owner.x) * T.dir < 0 ? 1.5 : 0);
-    const sc = score(cur);
-    if (T.pressHeld && Math.hypot(cur.x - owner.x, cur.y - owner.y) < 3) return; // mid-challenge
-    let best = -1, bs = Infinity;
-    for (const id of T.players) {
-      const p = this.players[id];
-      if (p.role === 'GK' || p.state !== 'normal') continue;
-      const v = score(p);
-      if (v < bs) { bs = v; best = id; }
-    }
-    if (best >= 0 && best !== T.cursor && sc - bs > 2.5) { T.cursor = best; T.switchCd = 0.4; }
+    if (ev !== 'pass') return;
+    const id = this.receiverMarker(t);
+    if (id >= 0 && id !== T.cursor) { T.cursor = id; T.switchCd = 0.45; }
   }
 
-  interceptor(t) {
-    const r = this.recv;
-    const ch = this.chaser[t];
-    if (ch >= 0 && this.players[ch].role !== 'GK' && (!r || !r.pt || this.chaseT[t] <= r.pt.t + 0.25)) return ch;
-    const path = this.ballPath;
-    const tgt = r && r.pt ? r.pt : path.length ? path[Math.min(path.length - 1, 12)] : this.ball;
-    return this.nearestOutfield(t, tgt.x, tgt.y);
-  }
-
-  blocker(t) {
-    const T = this.teams[t];
+  // The defender nearest the opponent a pass is going to (where he'll meet it, if known).
+  receiverMarker(t) {
     const b = this.ball;
-    const gx = -T.dir * HL;
-    let best = -1, bs = Infinity;
-    for (const id of T.players) {
-      const p = this.players[id];
-      if (p.role === 'GK' || p.state !== 'normal') continue;
-      const v = segDist(p.x, p.y, b.x, b.y, gx, 0).d + Math.hypot(p.x - b.x, p.y - b.y) * 0.15;
-      if (v < bs) { bs = v; best = id; }
-    }
-    return best;
+    const r = this.recv;
+    let tx, ty;
+    if (r && r.team !== t && r.pt) { tx = r.pt.x; ty = r.pt.y; }
+    else if (b.receiver >= 0 && this.players[b.receiver].team !== t) { tx = this.players[b.receiver].x; ty = this.players[b.receiver].y; }
+    else { const path = this.ballPath; const e = path.length ? path[path.length - 1] : b; tx = e.x; ty = e.y; }
+    return this.nearestOutfield(t, tx, ty);
   }
 
   nearestOutfield(t, x, y) {
@@ -646,7 +622,7 @@ export class Match {
     const O = this.teams[1 - p.team];
     this.crossFlight = info.kind === 'cross'
       ? { team: p.team, seq: this.touchSeq, att: b.receiver, target: info.target || null, marks: O.marks ? new Map(O.marks) : null, lock: -1 } : null;
-    if (O.human) O.autoEvent = info.kind === 'shot' ? 'shot' : info.kind === 'cross' ? 'cross' : (info.kind === 'pass' || info.kind === 'header') ? 'pass' : null;
+    if (O.human) O.autoEvent = info.kind === 'cross' ? 'cross' : info.kind === 'pass' ? 'pass' : null;
     this.possTeam = p.team;
     this.emit(Math.hypot(vx, vy, vz) > 22 ? 'kickHard' : 'kick');
   }
@@ -668,7 +644,6 @@ export class Match {
   possess(p, fromTackle = false, hands = false) {
     const b = this.ball;
     if (this.checkOffsideTouch(p)) return;
-    const prevTeam = this.possTeam;
     const T = this.teams[p.team];
     b.owner = p.id;
     b.hands = hands || (p.role === 'GK' && ai.inOwnBox(T, b.x, b.y) && b.lastTeam !== p.team);
@@ -688,7 +663,6 @@ export class Match {
     this.possTeam = p.team;
     if (T.human) T.cursor = p.id;
     const O = this.teams[1 - p.team];
-    if (O.human && prevTeam !== p.team) this.autoSwitch(O.index, 1);
     const bf = p.buffer;
     p.buffer = null;
     if (bf && !b.hands) act.startKick(this, p, bf.type, bf.power, bf.dx, bf.dy, { first: true });

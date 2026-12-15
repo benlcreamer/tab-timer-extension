@@ -129,9 +129,15 @@ function gaugeAllowed(s, seat) {
 
 // While ✕ is held with the ball, the teammate the pass will go to (same rule as the simulation:
 // nearest in the stick direction on a tap, one further along for each step of hold time).
+// A ✕ hold that started while you didn't have the ball (pressing) won't pass when let go, so it
+// shows no target either.
+let passHoldStale = false, passWasHeld = false;
 function passTarget(s, seat, setup, inp, now) {
   const c = s.cursors[seat];
-  if (c < 0 || s.owner !== c || !input.held[BTN.PASS]) return -1;
+  const held = !!input.held[BTN.PASS];
+  if (held && !passWasHeld) passHoldStale = c < 0 || s.owner !== c;
+  passWasHeld = held;
+  if (c < 0 || s.owner !== c || !held || passHoldStale) return -1;
   const me = s.players[c];
   const list = passCandidates(s.players.map((p, i) => ({
     id: i, team: i < 11 ? 0 : 1, x: p.x, y: p.y, down: p.anim === ANIM.DOWN,

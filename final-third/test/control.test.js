@@ -71,7 +71,7 @@ test('the receiver comes to the pass even with the stick held the other way', ()
   assert.equal(m.ball.owner, mate.id, 'the pass reaches the receiver');
 });
 
-test('defending, the cursor follows the nearest defender unless switched by hand', () => {
+test('defending, the cursor stays on the man you chose while the carrier dribbles', () => {
   const m = scene([false, true]);
   const A = m.teams[0], D = m.teams[1];
   const carrier = m.players[A.players[9]];
@@ -80,14 +80,12 @@ test('defending, the cursor follows the nearest defender unless switched by hand
   const near = m.players[D.players[4]], far = m.players[D.players[7]];
   near.x = A.dir * 4; near.y = 1;
   far.x = A.dir * 30; far.y = 20;
-  // Manual choice holds while the carrier keeps the ball...
-  D.cursor = far.id; D.switchCd = 0; D.manualSeq = m.touchSeq;
-  m.autoCursor(1);
-  assert.equal(D.cursor, far.id);
-  // ...auto mode moves to the defender who can engage.
-  D.manualSeq = -1;
-  m.autoCursor(1);
-  assert.equal(D.cursor, near.id);
+  D.cursor = far.id; D.switchCd = 0;
+  for (let i = 0; i < 90; i++) { carrier.decT = 99; m.step([N, N]); }
+  assert.equal(D.cursor, far.id, 'no automatic switch while he dribbles');
+  // L1 switches by hand.
+  m.step([N, { mx: 0, my: 0, held: 0, ev: [[BTN.SWITCH, 0]] }]);
+  assert.notEqual(D.cursor, far.id);
 });
 
 test('an opponent pass switches control to the defender who can reach it', () => {
@@ -106,7 +104,7 @@ test('an opponent pass switches control to the defender who can reach it', () =>
   assert.equal(D.cursor, marker.id);
 });
 
-test('an opponent shot switches control to the defender in the line of it', () => {
+test('an opponent shot does not switch control', () => {
   const m = scene([false, true]);
   const A = m.teams[0], D = m.teams[1];
   const shooter = m.players[A.players[9]];
@@ -119,7 +117,74 @@ test('an opponent shot switches control to the defender in the line of it', () =
   D.cursor = far.id; D.switchCd = 1;
   m.kickBall(shooter, A.dir * 24, -1.5, 1, { receiver: -1, kind: 'shot' });
   m.step([N, N]);
-  assert.equal(D.cursor, blocker.id);
+  assert.equal(D.cursor, far.id);
+});
+
+test('winning the ball while holding ✕ to press does not pass it away; a new press does', () => {
+  const m = scene([true, false]);
+  const D = m.teams[0], A = m.teams[1];
+  const c = m.players[A.players[9]], d = m.players[D.players[3]];
+  c.x = 0; c.y = 0; c.face = Math.atan2(0, A.dir);
+  d.x = A.dir * 6; d.y = 0;
+  const mate = m.players[D.players[8]]; mate.x = -A.dir * 10; mate.y = 4;
+  Object.assign(m.ball, { x: A.dir * 0.4, y: 0, z: 0, vx: 0, vy: 0, vz: 0 });
+  m.possess(c);
+  D.cursor = d.id;
+  m.step([{ mx: 0, my: 0, held: 1 << BTN.PASS, ev: [[BTN.PASS, 0]] }, N]);
+  let won = false;
+  for (let i = 0; i < 300 && !won; i++) {
+    c.decT = 99;
+    const cur = m.players[D.cursor];
+    const dx = m.ball.x - cur.x, dy = m.ball.y - cur.y, dl = Math.hypot(dx, dy) || 1;
+    m.step([{ mx: dx / dl, my: dy / dl, held: 1 << BTN.PASS, ev: [] }, N]);
+    won = m.ball.owner >= 0 && m.players[m.ball.owner].team === 0;
+  }
+  assert.ok(won, 'won the ball');
+  const keeper = m.ball.owner;
+  m.step([N_REL(), N]);
+  for (let i = 0; i < 20; i++) m.step([N, N]);
+  assert.equal(m.ball.owner, keeper, 'still his ball after letting go of ✕');
+  m.step([{ mx: 0, my: 0, held: 1 << BTN.PASS, ev: [[BTN.PASS, 0]] }, N]);
+  m.step([{ mx: 0, my: 0, held: 0, ev: [[BTN.PASS, 1, 0.1]] }, N]);
+  for (let i = 0; i < 30 && m.ball.owner === keeper; i++) m.step([N, N]);
+  assert.notEqual(m.ball.owner, keeper, 'a fresh press passes');
+  function N_REL() { return { mx: 0, my: 0, held: 0, ev: [[BTN.PASS, 1, 0.9]] }; }
+});
+
+test('the player you control locks on to a loose ball and brings it down', () => {
+  let mine = 0;
+  for (let seed = 1; seed <= 20; seed++) {
+    const m = scene([true, false], seed);
+    const T = m.teams[0];
+    const me = m.players[T.players[6]];
+    me.x = 0; me.y = 0; T.cursor = me.id;
+    const ang = seed * 1.1, dist = 6 + (seed % 5);
+    const dirA = ang + Math.PI + ((seed % 3) - 1) * 0.5;
+    Object.assign(m.ball, { owner: -1, x: Math.cos(ang) * dist, y: Math.sin(ang) * dist, z: (seed % 4) * 0.5, vx: Math.cos(dirA) * 5, vy: Math.sin(dirA) * 5, vz: 2, lastTeam: 1, lastTouch: m.teams[1].players[5], receiver: -1 });
+    const rv = m.players[m.teams[1].players[7]];
+    rv.x = m.ball.x + Math.cos(ang) * 8; rv.y = m.ball.y + Math.sin(ang) * 8;
+    const stick = { mx: Math.cos(ang), my: Math.sin(ang), held: 0, ev: [] }; // pointed once, not steered
+    for (let i = 0; i < 300 && m.ball.owner < 0 && m.phase === PHASE.PLAY; i++) m.step([stick, N]);
+    if (m.ball.owner === me.id) mine++;
+  }
+  assert.ok(mine >= 17, `won ${mine}/20`);
+});
+
+test('ground passes and through balls are played with pace', () => {
+  const run = (type, d) => {
+    const m = scene([true, false]);
+    const T = m.teams[0];
+    const me = m.players[T.players[6]], mate = m.players[T.players[8]];
+    me.x = 0; me.y = 0; me.face = Math.atan2(0, T.dir);
+    mate.x = T.dir * d; mate.y = 0;
+    give(m, me);
+    act.startKick(m, me, type, 0.3, T.dir, 0, { mate: mate.id });
+    for (let i = 0; i < 30 && m.ball.owner === me.id; i++) m.step([N, N]);
+    return Math.hypot(m.ball.vx, m.ball.vy);
+  };
+  assert.ok(run('pass', 6) > 12, 'a 6 m pass leaves the foot at over 12 m/s');
+  assert.ok(run('pass', 15) > 17);
+  assert.ok(run('through', 12) > 13);
 });
 
 test('a human side\'s keeper tries to save without any input', () => {

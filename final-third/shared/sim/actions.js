@@ -228,7 +228,7 @@ export function executeKick(m, p, plan) {
     let lead = 3 + plan.power * 15;
     const room = (T.dir * HL - 3 - anchor.x) * T.dir; // don't play it out over the goal line
     if (rx * T.dir > 0.1) lead = Math.max(1.5, Math.min(lead, room / (rx * T.dir)));
-    const va = 2 + plan.power * 1.5;
+    const va = 6 + plan.power * 2; // still rolling when he gets to it, not dying in the grass
     // The gauge's spot, unless an opponent would get there first or cut it out on the way: then
     // the nearest spot (shorter, or angled off) that the runner wins.
     const ra = Math.atan2(ry, rx);
@@ -239,7 +239,7 @@ export function executeKick(m, p, plan) {
         const pt = clampToPitch({ x: anchor.x + Math.cos(ra + off) * L, y: anchor.y + Math.sin(ra + off) * L }, 2);
         if ((pt.x - anchor.x) * T.dir < -0.5) continue; // never behind the runner
         const d = Math.hypot(pt.x - sx, pt.y - sy);
-        const vaL = Math.max(va, 8 - L * 0.5); // shorter = firmer, so it isn't sitting up for him
+        const vaL = Math.max(va, 11 - L * 0.4); // shorter = firmer, so it isn't sitting up for him
         const v0 = Math.min(groundSpeedFor(d, vaL), 30);
         const risk = throughRisk(m, p, mate, sx, sy, pt, v0);
         const score = risk * 10 + Math.abs(L - lead) * 0.12 + Math.abs(off) * 1.5;
@@ -286,7 +286,7 @@ export function executeKick(m, p, plan) {
   // firm enough to beat a lazy defender, soft enough to arrive under control. The receiver is
   // locked onto it and comes to meet it (see Match.updateReceiver), so it is aimed only slightly
   // ahead of where he is running.
-  const arrive = (dd) => clamp(5.4 + dd * 0.08, 6, 9);
+  const arrive = (dd) => clamp(9.5 + dd * 0.08, 10, 12.5); // firm: still moving when it gets there
   if (mate) {
     let t = 0.8;
     for (let i = 0; i < 3; i++) {
@@ -375,7 +375,7 @@ function shoot(m, p, plan) {
   if (plan.restart === 'penalty') aimY = Math.abs(plan.dy) > 0.3 ? Math.sign(plan.dy) * (GOAL_HW - 0.7) : (m.rand() - 0.5) * 1.2;
   const err = kickError(m, p, Math.atan2(aimY - b.y, gx - b.x), p.a.sho) * (plan.first ? 1.25 : 1);
   // CPU shooters pick their spot perfectly through the cone, so they get more spread than a person.
-  const cpuSpread = m.isHuman(p.team) ? 1 : 2.0;
+  const cpuSpread = m.isHuman(p.team) ? 1 : 2.5;
   const sigmaY = (0.35 + distG * 0.065) * err * cpuSpread + (power > 0.85 ? (power - 0.85) * 4 : 0);
   aimY += gauss(m.rand) * sigmaY;
   let h = 0.1 + Math.pow(power, 1.8) * 3.1 * (0.72 + distG / 60) + gauss(m.rand) * (0.22 + distG * 0.02) * err;
