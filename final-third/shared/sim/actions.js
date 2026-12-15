@@ -1,0 +1,400 @@
+// On-ball actions: assisted pass targeting, kicks, shots, headers, tackles.
+// Every function takes the Match `m` as first argument and mutates it.
+
+import { PITCH, PHYS, ANIM } from '../constants.js';
+import { clamp, angDiff, normAng, gauss } from '../util.js';
+import { groundSpeedFor, groundTimeFor, airSpeedFor, airTimeFor, launchVz } from './physics.js';
+
+const { HL, HW, GOAL_HW } = PITCH;
+const G = PHYS.G;
+
+// ---------------------------------------------------------------------------------------------
+// Helpers
+
+export const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+export function nearestOpponentDist(m, p, x = p.x, y = p.y) {
+  let best = Infinity;
+  for (const o of m.teams[1 - p.team].players) {
+    const q = m.players[o];
+    const d = Math.hypot(q.x - x, q.y - y);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+function inputAngle(p, dx, dy) {
+  return Math.hypot(dx, dy) > 0.25 ? Math.atan2(dy, dx) : p.face;
+}
+
+function clampToPitch(pt, margin = 1.2) {
+  pt.x = clamp(pt.x, -HL + margin, HL - margin);
+  pt.y = clamp(pt.y, -HW + margin, HW - margin);
+  return pt;
+}
+
+// Assisted target selection: the teammate in the pressed direction whose distance best matches
+// the power gauge. This is the core of "gauge passing".
+export function selectMate(m, p, ang, power, mode) {
+  const pref = mode === 'lob' ? 16 + power * 42 : mode === 'through' ? 8 + power * 30 : 5 + power * 30;
+  const T = m.teams[p.team];
+  let best = null, bestScore = Infinity;
+  for (const cone of [0.8, 1.35]) {
+    for (const id of T.players) {
+      if (id === p.id) continue;
+      const q = m.players[id];
+      if (q.state === 'down') continue;
+      const dx = q.x - p.x, dy = q.y - p.y;
+      const d = Math.hypot(dx, dy);
+      if (d < 3) continue;
+      const a = Math.abs(angDiff(ang, Math.atan2(dy, dx)));
+      if (a > cone) continue;
+      let score = a * 1.7 + (Math.abs(d - pref) / (pref + 6)) * 1.1;
+      if (q.role === 'GK') score += mode === 'pass' ? 0.6 : 3;
+      if (mode === 'through') score -= clamp(((q.x - p.x) * T.dir) / 30, -0.3, 0.4);
+      if (score < bestScore) { bestScore = score; best = q; }
+    }
+    if (best) break;
+  }
+  return best;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Starting a kick. Targets are picked on release (like the real thing); the strike itself
+// happens after a short wind-up during which the player turns to face the kick.
+
+export function startKick(m, p, type, power, dx, dy, opts = {}) {
+  if (p.pending || m.ball.owner !== p.id) return false;
+  power = clamp(power, 0, 1);
+  const ang = inputAngle(p, dx, dy);
+  const plan = { type, power, ang, dx, dy, first: !!opts.first, restart: opts.restart || null, mate: -1 };
+
+  if (type === 'pass' || type === 'through' || type === 'lob') {
+    const mode = type === 'lob' ? 'lob' : type;
+    if (type === 'lob' && isCrossPosition(m, p)) plan.type = 'cross';
+    else {
+      const mate = opts.mate != null ? m.players[opts.mate] : selectMate(m, p, ang, power, mode);
+      if (mate) plan.mate = mate.id;
+    }
+  }
+  if (opts.target) plan.target = opts.target;
+
+  // Wind-up grows with how far the player must turn and with the kind of kick.
+  const kickAng = plan.type === 'shoot' ? angleToGoal(m, p) : plan.mate >= 0 ? Math.atan2(m.players[plan.mate].y - p.y, m.players[plan.mate].x - p.x) : ang;
+  const turn = Math.abs(angDiff(p.face, kickAng)) / Math.PI;
+  const base = { pass: 0.05, through: 0.07, lob: 0.12, cross: 0.12, shoot: 0.14 }[plan.type];
+  plan.t = opts.instant ? 0 : (opts.first ? 0.02 : base) + turn * 0.22;
+  plan.kickAng = kickAng;
+  p.pending = plan;
+  return true;
+}
+
+export function isCrossPosition(m, p) {
+  const T = m.teams[p.team];
+  const fx = (p.x * T.dir + HL) / (2 * HL);
+  return fx > 0.7 && Math.abs(p.y) > PITCH.BOX_HW - 3;
+}
+
+export function angleToGoal(m, p) {
+  const gx = m.teams[p.team].dir * HL;
+  return Math.atan2(-p.y * 0.6, gx - p.x);
+}
+
+// Pressure and body shape feed every kick's error.
+function kickError(m, p, kickAng, skill) {
+  const press = clamp((2.6 - nearestOpponentDist(m, p)) / 2.6, 0, 1);
+  const body = Math.abs(angDiff(p.face, kickAng)) / Math.PI;
+  const tired = 1 + (1 - p.stamina) * 0.4;
+  return (0.6 + (100 - skill) * 0.012) * (1 + press * 0.7) * (1 + body * 1.4) * tired * m.errMul(p.team);
+}
+
+// Execute a planned kick (called when the wind-up finishes).
+export function executeKick(m, p, plan) {
+  const T = m.teams[p.team];
+  const b = m.ball;
+  const sx = b.x, sy = b.y;
+  const restart = plan.restart;
+  const noOffside = restart === 'throw' || restart === 'corner' || restart === 'goalkick';
+  const fromHands = b.hands;
+
+  if (plan.type === 'shoot') return shoot(m, p, plan);
+
+  if (plan.type === 'cross') return cross(m, p, plan, noOffside);
+
+  const mate = plan.mate >= 0 ? m.players[plan.mate] : null;
+  let tx, ty;
+
+  if (plan.type === 'through') {
+    // Ball into space ahead of the runner, bent toward the direction pressed.
+    const anchor = mate || { x: sx + Math.cos(plan.ang) * 14, y: sy + Math.sin(plan.ang) * 14, vx: 0, vy: 0 };
+    let rx = T.dir * 0.75 + Math.cos(plan.ang) * 0.55, ry = Math.sin(plan.ang) * 0.55 - anchor.y * 0.006;
+    const rl = Math.hypot(rx, ry) || 1; rx /= rl; ry /= rl;
+    const lead = 4 + plan.power * 13;
+    const pt = clampToPitch({ x: anchor.x + rx * lead, y: anchor.y + ry * lead }, 2);
+    tx = pt.x; ty = pt.y;
+    const d = Math.hypot(tx - sx, ty - sy);
+    const va = 2 + plan.power * 1.5;
+    const v0 = Math.min(groundSpeedFor(d, va), 30);
+    const err = kickError(m, p, Math.atan2(ty - sy, tx - sx), p.a.pas) * 0.035;
+    const a = Math.atan2(ty - sy, tx - sx) + gauss(m.rand) * err;
+    m.kickBall(p, Math.cos(a) * v0, Math.sin(a) * v0, 0, { receiver: mate ? mate.id : -1, target: { x: tx, y: ty }, noOffside, power: plan.power, kind: 'pass' });
+    if (mate) mate.runTo = { x: tx, y: ty, t: 3 };
+    return;
+  }
+
+  if (plan.type === 'lob') {
+    let d;
+    if (mate) {
+      const est = 0.6 + Math.hypot(mate.x - sx, mate.y - sy) * 0.03;
+      tx = mate.x + mate.vx * est * 0.8; ty = mate.y + mate.vy * est * 0.8;
+    } else if (plan.target) { tx = plan.target.x; ty = plan.target.y; }
+    else {
+      const len = 16 + plan.power * 40;
+      tx = sx + Math.cos(plan.ang) * len; ty = sy + Math.sin(plan.ang) * len;
+    }
+    ({ x: tx, y: ty } = clampToPitch({ x: tx, y: ty }, 1.5));
+    d = Math.hypot(tx - sx, ty - sy);
+    let Tf = 0.55 + d * 0.03;
+    let hs = airSpeedFor(d, Tf);
+    if (fromHands && restart === 'throw') { hs = Math.min(hs, 17); Tf = airTimeFor(d, hs); if (!isFinite(Tf)) Tf = 1.6; }
+    const err = kickError(m, p, Math.atan2(ty - sy, tx - sx), p.a.pas) * 0.03;
+    const a = Math.atan2(ty - sy, tx - sx) + gauss(m.rand) * err;
+    hs *= 1 + gauss(m.rand) * err * 0.6;
+    const z0 = b.z > 0.2 ? b.z : PHYS.BALL_R;
+    const vz = launchVz(0, Tf, z0);
+    m.kickBall(p, Math.cos(a) * hs, Math.sin(a) * hs, vz, { receiver: mate ? mate.id : -1, target: { x: tx, y: ty }, noOffside, power: plan.power, kind: 'pass' });
+    if (mate) mate.runTo = { x: tx, y: ty, t: Tf + 0.5 };
+    return;
+  }
+
+  // Ground pass (or keeper throw / short throw-in).
+  if (mate) {
+    let t = 0.8;
+    for (let i = 0; i < 3; i++) {
+      tx = mate.x + mate.vx * t * 0.75; ty = mate.y + mate.vy * t * 0.75;
+      const d = Math.hypot(tx - sx, ty - sy);
+      const v0 = groundSpeedFor(d, 5 + plan.power * 3);
+      t = groundTimeFor(d, v0);
+      if (!isFinite(t)) t = 1.5;
+    }
+  } else if (plan.target) { tx = plan.target.x; ty = plan.target.y; }
+  else {
+    const len = 6 + plan.power * 26;
+    tx = sx + Math.cos(plan.ang) * len; ty = sy + Math.sin(plan.ang) * len;
+  }
+  const d = Math.hypot(tx - sx, ty - sy);
+  let v0 = Math.min(groundSpeedFor(d, 5 + plan.power * 3), 29);
+  const err = kickError(m, p, Math.atan2(ty - sy, tx - sx), p.a.pas) * 0.028;
+  const a = Math.atan2(ty - sy, tx - sx) + gauss(m.rand) * err;
+  v0 *= 1 + gauss(m.rand) * err * 0.5;
+  if (fromHands) {
+    // Thrown: leaves the hands at chest/head height and drops quickly.
+    const z0 = b.z;
+    v0 = Math.min(v0, restart === 'throw' ? 14 : 18);
+    m.kickBall(p, Math.cos(a) * v0, Math.sin(a) * v0, launchVz(0, Math.max(0.35, d / v0 * 0.55), z0), { receiver: mate ? mate.id : -1, noOffside, power: plan.power, kind: 'pass' });
+  } else {
+    m.kickBall(p, Math.cos(a) * v0, Math.sin(a) * v0, 0, { receiver: mate ? mate.id : -1, noOffside, power: plan.power, kind: 'pass' });
+  }
+}
+
+function cross(m, p, plan, noOffside) {
+  const T = m.teams[p.team];
+  const b = m.ball;
+  const side = Math.sign(p.y) || 1;
+  // Power picks the zone: soft = near post, medium = penalty spot, full = far post.
+  // Up/down on the stick nudges it along the goal line.
+  const zone = plan.power < 0.38 ? 0 : plan.power < 0.72 ? 1 : 2;
+  const depth = [5.5, 11, 7.5][zone];
+  let ty = [side * 3, 0, -side * 5][zone] + (Math.abs(plan.dy) > 0.3 ? Math.sign(plan.dy) * 1.5 : 0);
+  let tx = T.dir * (HL - depth);
+  // Prefer to aim at the nearest attacker to the zone, if there's one nearby.
+  let best = null, bd = 7;
+  for (const id of T.players) {
+    const q = m.players[id];
+    if (q.id === p.id || q.role === 'GK') continue;
+    const dd = Math.hypot(q.x - tx, q.y - ty);
+    if (dd < bd) { bd = dd; best = q; }
+  }
+  if (best) { tx = (tx + best.x) / 2; ty = (ty + best.y) / 2; }
+  const d = Math.hypot(tx - b.x, ty - b.y);
+  const Tf = 0.75 + d * 0.022;
+  const hs = airSpeedFor(d, Tf);
+  const err = kickError(m, p, Math.atan2(ty - b.y, tx - b.x), p.a.pas) * 0.03;
+  const a = Math.atan2(ty - b.y, tx - b.x) + gauss(m.rand) * err;
+  const vz = launchVz(1.7 + gauss(m.rand) * 0.3, Tf, Math.max(b.z, PHYS.BALL_R));
+  m.kickBall(p, Math.cos(a) * hs, Math.sin(a) * hs, vz, { receiver: best ? best.id : -1, target: { x: tx, y: ty }, noOffside, power: plan.power, kind: 'cross' });
+  if (best) best.runTo = { x: tx, y: ty, t: Tf + 0.4 };
+}
+
+// Shooting: power sets pace and height (too much and it flies over), the stick picks a side.
+function shoot(m, p, plan) {
+  const T = m.teams[p.team];
+  const b = m.ball;
+  const gx = T.dir * HL;
+  const distG = Math.hypot(gx - b.x, b.y);
+  const power = plan.power;
+  let aimY;
+  if (Math.abs(plan.dy) > 0.3) aimY = Math.sign(plan.dy) * (0.55 + Math.abs(plan.dy) * 0.45) * (GOAL_HW - 0.4);
+  else aimY = (m.rand() - 0.5) * 2.2;
+  if (plan.restart === 'penalty') aimY = Math.abs(plan.dy) > 0.3 ? Math.sign(plan.dy) * (GOAL_HW - 0.7) : (m.rand() - 0.5) * 1.2;
+  const err = kickError(m, p, Math.atan2(aimY - b.y, gx - b.x), p.a.sho) * (plan.first ? 1.25 : 1);
+  const sigmaY = (0.22 + distG * 0.03) * err + (power > 0.85 ? (power - 0.85) * 4 : 0);
+  aimY += gauss(m.rand) * sigmaY;
+  let h = 0.1 + Math.pow(power, 1.8) * 3.1 * (0.72 + distG / 60) + gauss(m.rand) * (0.15 + distG * 0.008) * err;
+  if (plan.restart === 'penalty') h = 0.2 + Math.pow(power, 2) * 2.9 + gauss(m.rand) * 0.2;
+  h = Math.max(0.05, h);
+  const body = Math.abs(angDiff(p.face, Math.atan2(aimY - b.y, gx - b.x))) / Math.PI;
+  const speed = (14 + power * 15 + p.a.sho * 0.06) * (1 - body * 0.35);
+  const tx = gx + T.dir * 0.4, ty = aimY;
+  const d = Math.hypot(tx - b.x, ty - b.y);
+  let Tf = airTimeFor(d, speed);
+  if (!isFinite(Tf)) Tf = d / speed * 1.4;
+  const vz = Math.max(0, launchVz(h, Tf, Math.max(b.z, PHYS.BALL_R)));
+  const a = Math.atan2(ty - b.y, tx - b.x);
+  m.kickBall(p, Math.cos(a) * speed, Math.sin(a) * speed, vz, { receiver: -1, power, kind: 'shot', noOffside: plan.restart === 'penalty' });
+  T.stats.shots++;
+  m.lastShot = { team: p.team, by: p.id, onTarget: Math.abs(aimY) < GOAL_HW && h < PITCH.GOAL_H };
+  m.say('shot', p);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Headers: shots near goal, clearances near your own, knock-downs elsewhere.
+
+export function header(m, p, intent) {
+  const T = m.teams[p.team];
+  const b = m.ball;
+  p.jumpT = 0.45;
+  p.anim = ANIM.JUMP; p.animT = 0.45;
+  const gx = T.dir * HL;
+  const distOpp = Math.hypot(gx - p.x, p.y);
+  const ownGoalDist = Math.hypot(-gx - p.x, p.y);
+  const skill = (p.a.phy + p.a.sho) / 2;
+  if (intent === 'cushion') {
+    // Head it down into your own path.
+    const a = p.face;
+    m.kickBall(p, Math.cos(a) * 2.2 + p.vx * 0.4, Math.sin(a) * 2.2 + p.vy * 0.4, 0.8, { receiver: p.id, kind: 'touch', noOffside: true });
+    p.kickCd = 0.22;
+    return;
+  }
+  if (intent === 'shoot' || (intent == null && distOpp < 15 && Math.abs(p.y) < 12)) {
+    const aimY = (m.rand() < 0.5 ? -1 : 1) * (GOAL_HW - 0.6) + gauss(m.rand) * (0.6 + (100 - skill) * 0.03);
+    const h = clamp(0.3 + m.rand() * 1.4 + gauss(m.rand) * 0.3, 0.05, 3);
+    const speed = 11 + p.a.phy * 0.07;
+    const tx = gx + T.dir * 0.4;
+    const d = Math.hypot(tx - b.x, aimY - b.y);
+    const Tf = airTimeFor(d, speed) || d / speed;
+    const a = Math.atan2(aimY - b.y, tx - b.x);
+    m.kickBall(p, Math.cos(a) * speed, Math.sin(a) * speed, launchVz(h, Tf, b.z), { receiver: -1, kind: 'shot', power: 0.6, header: true });
+    T.stats.shots++;
+    m.lastShot = { team: p.team, by: p.id, onTarget: Math.abs(aimY) < GOAL_HW && h < PITCH.GOAL_H };
+    return;
+  }
+  if (intent == null && ownGoalDist < 30) {
+    // Clearance: up and away from goal, angled wide.
+    const a = Math.atan2((Math.sign(p.y) || 1) * 0.6 + gauss(m.rand) * 0.4, T.dir);
+    const s = 13 + p.a.phy * 0.05;
+    m.kickBall(p, Math.cos(a) * s, Math.sin(a) * s, 6 + m.rand() * 2, { receiver: -1, kind: 'clear', power: 0.7 });
+    return;
+  }
+  // Header pass toward a teammate ahead.
+  const ang = intent && intent.ang != null ? intent.ang : Math.atan2(0, T.dir);
+  const mate = selectMate(m, p, ang, 0.35, 'pass');
+  const tx = mate ? mate.x : p.x + Math.cos(ang) * 10, ty = mate ? mate.y : p.y + Math.sin(ang) * 10;
+  const d = Math.hypot(tx - b.x, ty - b.y);
+  const Tf = 0.35 + d * 0.03;
+  const hs = airSpeedFor(d, Tf);
+  const a = Math.atan2(ty - b.y, tx - b.x) + gauss(m.rand) * 0.12;
+  m.kickBall(p, Math.cos(a) * hs, Math.sin(a) * hs, Math.min(launchVz(0, Tf, b.z), 2.5), { receiver: mate ? mate.id : -1, kind: 'header', power: 0.4 });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Defending
+
+// Standing tackle. Success depends on defending vs dribbling, how far the ball is from the
+// carrier's feet (mid-touch is the moment to nick it) and the angle of approach.
+export function tryTackle(m, d, c) {
+  if (d.tackleCd > 0 || d.state !== 'normal' || c.state !== 'normal') return false;
+  const b = m.ball;
+  if (b.owner !== c.id || b.hands) return false;
+  const reach = d.role === 'GK' ? 1.4 : 1.15;
+  if (Math.hypot(b.x - d.x, b.y - d.y) > reach) return false;
+  d.tackleCd = 0.6;
+  d.anim = ANIM.TACKLE; d.animT = 0.3;
+  const vx = d.x - c.x, vy = d.y - c.y;
+  const vl = Math.hypot(vx, vy) || 1;
+  const front = (Math.cos(c.face) * vx + Math.sin(c.face) * vy) / vl;
+  const loose = clamp(c.touchExt / 0.45, 0, 1);
+  const defSkill = d.role === 'GK' ? d.a.gk : d.a.def;
+  let p = 0.3 + (defSkill - c.a.dri) * 0.008 + loose * 0.3 + (front > 0.3 ? 0.08 : 0) + m.tackleBonus(d.team);
+  if (c.sprintT > 0.3) p += 0.05;
+  p = clamp(p, 0.08, 0.85);
+  if (front < -0.45 && m.rand() < 0.35) { m.foul(d, c); return true; }
+  if (m.rand() < p) {
+    m.teams[d.team].stats.tackles++;
+    c.slowT = 0.5;
+    if (m.rand() < 0.5) {
+      m.possess(d, true);
+    } else {
+      const a = Math.atan2(b.y - c.y, b.x - c.x) * 0.3 + Math.atan2(b.y - d.y, b.x - d.x) * 0.7 + gauss(m.rand) * 0.5;
+      const s = 4 + m.rand() * 3;
+      m.releaseBall(d, Math.cos(a) * s, Math.sin(a) * s, 0);
+    }
+    m.emit('tackle');
+    return true;
+  }
+  d.slowT = 0.4;
+  return false;
+}
+
+export function startSlide(m, p, ang) {
+  if (p.state !== 'normal' || p.role === 'GK' || m.ball.owner === p.id) return false;
+  const sp = Math.max(Math.hypot(p.vx, p.vy) + 2.5, 7.5);
+  p.state = 'slide'; p.stateT = 0.7;
+  p.face = ang;
+  p.vx = Math.cos(ang) * sp; p.vy = Math.sin(ang) * sp;
+  p.slideHit = false;
+  p.anim = ANIM.SLIDE;
+  return true;
+}
+
+// Resolve a sliding player's contact with ball / carrier for this tick.
+export function slideContact(m, p) {
+  if (p.slideHit) return;
+  const b = m.ball;
+  const fx = p.x + Math.cos(p.face) * 0.85, fy = p.y + Math.sin(p.face) * 0.85;
+  const ballNear = Math.hypot(b.x - fx, b.y - fy) < 0.75 && b.z < 0.6;
+  if (b.owner < 0) {
+    if (ballNear) {
+      p.slideHit = true;
+      const a = p.face + gauss(m.rand) * 0.35;
+      const s = Math.max(6, Math.hypot(p.vx, p.vy) + 2);
+      m.releaseBall(p, Math.cos(a) * s, Math.sin(a) * s, 0.5);
+      m.emit('tackle');
+    }
+    return;
+  }
+  const c = m.players[b.owner];
+  if (c.team === p.team || b.hands) return;
+  const bodyHit = Math.hypot(c.x - p.x, c.y - p.y) < 0.95 || Math.hypot(c.x - fx, c.y - fy) < 0.6;
+  if (ballNear) {
+    p.slideHit = true;
+    // Won the ball cleanly, but take the man as well sometimes.
+    const vx = p.x - c.x, vy = p.y - c.y;
+    const behind = (Math.cos(c.face) * vx + Math.sin(c.face) * vy) / (Math.hypot(vx, vy) || 1) < -0.5;
+    if (behind && bodyHit && m.rand() < 0.45) { m.foul(p, c); return; }
+    const a = p.face + gauss(m.rand) * 0.4;
+    const s = 5 + m.rand() * 4;
+    c.slowT = 0.6;
+    m.releaseBall(p, Math.cos(a) * s, Math.sin(a) * s, 0.4);
+    m.teams[p.team].stats.tackles++;
+    m.emit('tackle');
+  } else if (bodyHit) {
+    p.slideHit = true;
+    const vx = p.x - c.x, vy = p.y - c.y;
+    const front = (Math.cos(c.face) * vx + Math.sin(c.face) * vy) / (Math.hypot(vx, vy) || 1);
+    const pf = front < -0.4 ? 0.95 : front < 0.3 ? 0.75 : 0.55;
+    if (m.rand() < pf) m.foul(p, c);
+  }
+}
+
+export { normAng };

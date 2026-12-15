@@ -1,0 +1,119 @@
+# Final Third — Project Charter
+
+## 1. Purpose
+
+A browser football game that plays like the PlayStation-era *Pro Evolution Soccer* games: assisted gauge passing, through balls, charged shots, context-sensitive buttons that change meaning between attack and defence, and a side-on broadcast camera. Two people can play each other by one sending the other a link. Nothing needs installing.
+
+## 2. What "plays like PES" means here
+
+The target is the **feel of the controls and the shape of the match**, not a copy of the game. A literal "plays exactly like PES" cannot be met by this project (see §9, risk R1). The table below says what is matched, what is approximated and what is absent.
+
+| Area | Status | Notes |
+|---|---|---|
+| Button scheme (✕ pass, ○ lob/cross, □ shoot, △ through, L1 switch, R1 sprint) | **Matched** | Same roles, keyboard and gamepad |
+| Defending on the same buttons (✕ press, □ teammate pressure, ○ slide, △ keeper rush) | **Matched** | |
+| Power gauge on pass/shot/through/lob | **Matched** | Gauge sets distance or height; direction picks the target |
+| Assisted pass targeting | **Approximated** | Direction cone + gauge-matched distance; not PES's exact assist curves |
+| First-time passes and shots (press before the ball arrives) | **Matched** | Buffered action is fired on the first touch |
+| Crosses by gauge zone (near post / spot / far post) | **Approximated** | |
+| Broadcast camera | **Approximated** | 2D canvas with real perspective projection; billboard players, no 3D models |
+| Player animation, physical contact, shielding | **Absent / basic** | Stick-figure billboards; no motion capture, no shielding |
+| Rules: throw-ins, corners, goal kicks, fouls, free kicks, penalties, offside, halves | **Matched (basic)** | No cards, no advantage, no VAR |
+| CPU opponent (3 levels) | **Approximated** | Shape-based team AI with scored decisions; see §7 for its measured gaps |
+| Tactics, substitutions, formations menu | **Absent** | Formations exist per club but cannot be changed in-game yet |
+| Master League / Become a Legend / editing | **Out of scope** | |
+
+## 3. Scope
+
+**In (v1, built):**
+- Quick match vs CPU: 28 fictional clubs, 3 difficulties, 4/6/10-minute matches.
+- Online 1v1 by link: create a match, share the URL, both pick clubs and ready up.
+- Keyboard (two layouts) and standard gamepads.
+- Procedural crowd and kick sounds (no audio files).
+- Automated tests: simulation rules, determinism, input fuzzing, server rooms, reconnects.
+
+**Out (v1):** accounts, matchmaking with strangers, rankings, leagues or cups as playable modes, tactics editor, substitutions, replays, mobile touch controls, 3D graphics, commentary audio, real licences.
+
+## 4. Licensing approach
+
+- **Club names** are blends of real towns and clubs (e.g. *Arsenford*, *Liverham*, *Mancaster Athletic*, *Tottenvale*). The **leagues are renamed and reshuffled**: the *Crown League* (20 English-style clubs) and *Continental Select* (8 European-style blends such as *Royal Madrelona*, *Bayerkusen*).
+- **No crests, no real player names, no real kits' exact designs, no real sponsors, no PES/eFootball/Konami names or assets.** Players are generated from fictional name pools. Kits use plain colour patterns that only echo club colours.
+- **The game's name, look, UI and code are original.** Game mechanics such as gauge passing are not protected by copyright, but names, logos, art and trade dress are.
+- **Residual risk (not legal advice):** names that are clearly recognisable blends of club trademarks still carry some trademark or passing-off risk, mainly if the game is sold, advertised or uses club colours prominently. The risk for a free, non-commercial hobby project is low but not zero. If it is ever commercialised, the names should be made more distinct and a lawyer consulted.
+
+## 5. Architecture
+
+```
+final-third/
+  shared/            Runs in both browser and Node — the single source of truth for the game
+    constants.js     Pitch, physics, button and phase constants
+    teams.js         Leagues, clubs, kits, generated squads
+    protocol.js      Snapshot encode/decode for the network
+    sim/
+      match.js       Match state machine: phases, rules, cursor control, possession, restarts
+      actions.js     Kicks, passes, crosses, shots, headers, tackles
+      ai.js          Team shape, off-ball runs, pressing, CPU decisions, goalkeeping
+      physics.js     Ball flight, roll, bounce, spin, post/net collisions
+      formations.js  4-3-3, 4-2-3-1, 4-4-2
+  server/            Node: static file server + WebSocket rooms (one dependency: ws)
+  public/            Browser client: canvas renderer, input, audio, menus
+  test/              node:test suites
+  scripts/           Headless CPU-vs-CPU balance simulation
+```
+
+- **Fixed 60 Hz deterministic simulation** with a seeded RNG. The same code runs the offline game in the browser and the online game on the server.
+- **No build step.** Plain ES modules are served as they are. `npm install && npm start` is the whole setup.
+
+## 6. Online model
+
+- **Server-authoritative.** Each client sends its controller state (stick plus buttons, with gauge power measured on the client and sent on release). The server runs the match and sends a snapshot to both players 30 times a second.
+- **Clients render about 80 ms in the past** and interpolate between snapshots, so movement is smooth at the cost of a little input delay.
+- **Rooms** are identified by a 6-character code in the URL (`?room=ABC123`). Seat tokens live in the browser tab, so a reload or a dropped connection reclaims the same seat. The match pauses for up to 90 seconds while a player is away. A third visitor is refused.
+- **Trade-off:** there is no client-side prediction. On a 100 ms round trip a button press shows on screen roughly 200 ms later: 50 ms up, up to 33 ms waiting for the next snapshot, 50 ms down, plus the 83 ms interpolation delay. That figure is worked out from the design, not measured on a real network. This is good enough for casual play and noticeably laggier than local play. Rollback netcode is the upgrade path (§8).
+- **Hosting:** online play needs the Node server reachable by both players: a host such as Render, Railway or Fly.io, or a tunnel from your own machine. A static host (GitHub Pages) can serve the vs-CPU game only.
+
+## 7. Success criteria and current measurements
+
+Measured with `npm run simulate` (10 CPU-vs-CPU matches, 6 minutes, Professional) and `npm test`:
+
+| Criterion | Target | Now | Status |
+|---|---|---|---|
+| Simulation never produces invalid state under random input | 0 failures | 0 (fuzz test, 4 seeds) | Met |
+| Same seed + inputs → same match | Identical | Identical | Met |
+| Goals per match | 2–4 | 3.8 | Met (upper end) |
+| Pass completion (CPU) | 75–85% | 63% | **Not met** |
+| Shots on target ratio | 30–45% | 62% | **Not met**: keepers save too much, shooters miss too little |
+| Corners per match | 6–10 | 0.8 | **Not met** |
+| Offsides per match (CPU) | 1–4 | 0 | **Not met**: CPU never plays offside passes, and its runners rarely stray |
+| Online: two browsers can play, reconnect, third player refused | Works | Works (automated + manual browser test) | Met locally; **not yet tested over the internet** |
+| Runs in a current desktop browser with no console errors | Yes | Yes (headless Chromium) | Met; Firefox/Safari **untested** |
+
+The "Not met" rows are tuning work, not architecture problems. They are the first items in the roadmap.
+
+## 8. Roadmap
+
+1. **Balance pass**: pass completion, shot accuracy, corners from blocked shots and clearances, CPU offside runs. Gate each change on `npm run simulate` numbers.
+2. **Playtesting with people**: the only real test of "feels like PES". Log sessions, collect complaints on passing assist and shooting.
+3. **Feel**: shielding, body contact, more dribble touches (feints with the right stick or a modifier), manual pass modifier.
+4. **Match options**: formation and mentality picker, substitutions, cards and advantage.
+5. **Netcode**: client-side prediction for the controlled player, then full rollback if lag complaints persist.
+6. **Modes**: league table and cup using the fictional leagues; local 2-player on one keyboard/two pads.
+7. **Presentation**: better player sprites, replays, crowd reactions, commentary captions.
+
+## 9. Risks
+
+| # | Risk | Likelihood | Impact | Mitigation |
+|---|---|---|---|---|
+| R1 | "Exactly like PES" expectation is unachievable: PES has 3D animation blending, motion capture and 25+ years of tuning | Certain | High | Define "like PES" as the control scheme and match flow (§2); judge by playtests, not by visual parity |
+| R2 | Trademark / passing-off complaint over recognisable club names or colours | Low (non-commercial) | Medium | Fictional names, no crests or players; rename if commercialised or if asked |
+| R3 | Online lag feels bad on long distances | Medium | Medium | Host near players; add prediction (§8.5) |
+| R4 | Single server process limits concurrent matches | Low at hobby scale | Low | Room cap (200); one sim costs ~1/400 of a CPU core, so a small instance handles dozens of matches (inference from simulate speed) |
+| R5 | CPU AI is exploitable (repeatable goal patterns) | Likely | Medium | Playtests; add difficulty-specific counter-behaviour |
+| R6 | Browser compatibility (Safari audio, gamepad differences) | Medium | Low | Test matrix before sharing widely |
+
+## 10. Decisions made
+
+- **2D canvas with perspective, not WebGL/3D**: keeps the project dependency-free and lets effort go into the feel of play. It costs visual fidelity.
+- **Server-authoritative instead of peer-to-peer**: simpler, no cheating by editing the client, and works through any firewall. It costs input latency and needs a running server.
+- **Single shared simulation**: offline and online use identical rules and physics, so a fix in one fixes both.
+- **No framework, no bundler**: anyone can read and change the code with a text editor.

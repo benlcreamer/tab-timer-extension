@@ -1,0 +1,20 @@
+{
+  "name": "final-third",
+  "version": "0.1.0",
+  "description": "Browser football game with gauge-based passing and shooting, fictional clubs, and link-based online play.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "test": "node --test test/*.test.js",
+    "simulate": "node scripts/simulate.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

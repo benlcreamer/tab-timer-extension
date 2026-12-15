@@ -1,0 +1,74 @@
+// Compact snapshot format used for rendering, both locally and over the network.
+import { ANIM, PHASE } from './constants.js';
+
+const r2 = (v) => Math.round(v * 100) / 100;
+const PLAYER_FIELDS = 6; // x, y, face, anim, phase(0-99), extra
+
+function animOf(m, p) {
+  if (p.state === 'slide') return ANIM.SLIDE;
+  if (p.state === 'down') return ANIM.DOWN;
+  if (p.state === 'dive') return ANIM.DIVE;
+  if (p.animT > 0) return p.anim;
+  if (p.jumpT > 0) return ANIM.JUMP;
+  const b = m.ball;
+  if (b.owner === p.id && b.hands) return m.phase === PHASE.RESTART && m.restart && m.restart.type === 'throw' ? ANIM.THROW : ANIM.HOLD;
+  return Math.hypot(p.vx, p.vy) > 0.35 ? ANIM.RUN : ANIM.IDLE;
+}
+
+export function encodeSnapshot(m, events = m.events) {
+  const n = m.players.length;
+  const p = new Array(n * PLAYER_FIELDS);
+  for (let i = 0; i < n; i++) {
+    const q = m.players[i];
+    const anim = animOf(m, q);
+    let ex = 0;
+    if (anim === ANIM.RUN) ex = Math.round(Math.hypot(q.vx, q.vy) * 10);
+    else if (anim === ANIM.DIVE) ex = q.diveDir * Math.round(q.diveH * 100);
+    else if (anim === ANIM.JUMP) ex = Math.round(Math.max(0, Math.sin(Math.PI * (1 - q.jumpT / 0.45))) * 55);
+    const o = i * PLAYER_FIELDS;
+    p[o] = r2(q.x); p[o + 1] = r2(q.y); p[o + 2] = r2(q.face);
+    p[o + 3] = anim; p[o + 4] = Math.floor(q.runPhase * 100); p[o + 5] = ex;
+  }
+  const b = m.ball;
+  const r = m.restart;
+  return {
+    k: m.tick,
+    ph: m.phase,
+    rt: m.phase === PHASE.RESTART || m.phase === PHASE.KICKOFF ? r.type : '',
+    rm: r ? r.team : -1,
+    c: Math.round(m.clock),
+    pd: m.period,
+    sc: [m.teams[0].score, m.teams[1].score],
+    d: m.teams[0].dir,
+    b: [r2(b.x), r2(b.y), r2(b.z)],
+    bo: b.owner,
+    bh: b.hands ? 1 : 0,
+    br: b.receiver,
+    p,
+    cu: [m.teams[0].cursor, m.teams[1].cursor],
+    st: [Math.round(stam(m, 0) * 100), Math.round(stam(m, 1) * 100)],
+    bn: [m.banner.id, m.banner.text, m.banner.sub],
+    cp: [m.caption.id, m.caption.text],
+    ev: events.slice(),
+  };
+}
+
+function stam(m, t) {
+  const c = m.teams[t].cursor;
+  return c >= 0 ? m.players[c].stamina : 1;
+}
+
+export function decodeSnapshot(s) {
+  const n = s.p.length / PLAYER_FIELDS;
+  const players = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const o = i * PLAYER_FIELDS;
+    players[i] = { x: s.p[o], y: s.p[o + 1], face: s.p[o + 2], anim: s.p[o + 3], ph: s.p[o + 4] / 100, ex: s.p[o + 5] };
+  }
+  return {
+    tick: s.k, phase: s.ph, restartType: s.rt, restartTeam: s.rm, clock: s.c, period: s.pd, score: s.sc, dir0: s.d,
+    ball: { x: s.b[0], y: s.b[1], z: s.b[2] }, owner: s.bo, hands: !!s.bh, receiver: s.br,
+    players, cursors: s.cu, stamina: s.st, banner: { id: s.bn[0], text: s.bn[1], sub: s.bn[2] },
+    caption: { id: s.cp[0], text: s.cp[1] }, events: s.ev || [],
+  };
+}

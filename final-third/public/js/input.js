@@ -1,0 +1,140 @@
+// Keyboard + gamepad input. Produces per-frame input frames for the simulation:
+//   { mx, my, held: bitmask, ev: [[btn, 0=down|1=up, power]] }
+// Power gauges are measured here, on the player's own machine, so the gauge is instant even online.
+
+import { BTN, BTN_COUNT, CHARGE_FULL } from '../shared/constants.js';
+
+export const LAYOUTS = {
+  wasd: {
+    label: 'WASD + IJKL',
+    move: { up: ['KeyW'], down: ['KeyS'], left: ['KeyA'], right: ['KeyD'] },
+    // Face buttons mirror the pad: K bottom (✕), L right (○), J left (□), I top (△)
+    btn: { [BTN.PASS]: ['KeyK'], [BTN.LOB]: ['KeyL'], [BTN.SHOOT]: ['KeyJ'], [BTN.THROUGH]: ['KeyI'], [BTN.SWITCH]: ['KeyU', 'KeyQ'], [BTN.SPRINT]: ['KeyO', 'ShiftLeft', 'Space'] },
+  },
+  arrows: {
+    label: 'Arrows + ASDW',
+    move: { up: ['ArrowUp'], down: ['ArrowDown'], left: ['ArrowLeft'], right: ['ArrowRight'] },
+    btn: { [BTN.PASS]: ['KeyS'], [BTN.LOB]: ['KeyD'], [BTN.SHOOT]: ['KeyA'], [BTN.THROUGH]: ['KeyW'], [BTN.SWITCH]: ['KeyQ'], [BTN.SPRINT]: ['ShiftLeft', 'KeyE'] },
+  },
+};
+
+// Standard Gamepad mapping (DualShock / DualSense / Xbox): 0 ✕/A, 1 ○/B, 2 □/X, 3 △/Y, 4 L1, 5 R1, 7 R2.
+const PAD_BTN = { [BTN.PASS]: [0], [BTN.LOB]: [1], [BTN.SHOOT]: [2], [BTN.THROUGH]: [3], [BTN.SWITCH]: [4], [BTN.SPRINT]: [5, 7] };
+
+export class InputController {
+  constructor() {
+    this.layoutId = localStorage.getItem('ft.layout') || 'wasd';
+    this.keys = new Set();
+    this.held = new Array(BTN_COUNT).fill(false);
+    this.downAt = new Array(BTN_COUNT).fill(0);
+    this.queue = [];
+    this.pauseRequested = false;
+    this.enabled = true;
+    this.padIndex = -1;
+    this.lastPadPause = false;
+    this._kd = (e) => this.onKey(e, true);
+    this._ku = (e) => this.onKey(e, false);
+    window.addEventListener('keydown', this._kd);
+    window.addEventListener('keyup', this._ku);
+    window.addEventListener('blur', () => this.releaseAll());
+    window.addEventListener('gamepadconnected', (e) => { if (this.padIndex < 0) this.padIndex = e.gamepad.index; });
+    window.addEventListener('gamepaddisconnected', (e) => { if (this.padIndex === e.gamepad.index) this.padIndex = -1; });
+  }
+
+  get layout() { return LAYOUTS[this.layoutId] || LAYOUTS.wasd; }
+
+  setLayout(id) {
+    if (!LAYOUTS[id]) return;
+    this.layoutId = id;
+    localStorage.setItem('ft.layout', id);
+    this.releaseAll();
+  }
+
+  onKey(e, down) {
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
+    if (e.code === 'Escape' || e.code === 'KeyP') { if (down && !e.repeat) this.pauseRequested = true; return; }
+    const L = this.layout;
+    let mine = false;
+    for (const k of Object.values(L.move)) if (k.includes(e.code)) mine = true;
+    for (const k of Object.values(L.btn)) if (k.includes(e.code)) mine = true;
+    if (!mine) return;
+    if (this.enabled) e.preventDefault();
+    if (down) this.keys.add(e.code); else this.keys.delete(e.code);
+  }
+
+  releaseAll() { this.keys.clear(); }
+
+  pad() {
+    if (!navigator.getGamepads) return null;
+    const pads = navigator.getGamepads();
+    if (this.padIndex >= 0 && pads[this.padIndex]) return pads[this.padIndex];
+    for (const p of pads) if (p && p.connected) { this.padIndex = p.index; return p; }
+    return null;
+  }
+
+  // Call once per rendered frame. Returns the frame to feed the sim (events drained).
+  poll(now = performance.now()) {
+    const L = this.layout;
+    const any = (codes) => codes.some((c) => this.keys.has(c));
+    let mx = (any(L.move.right) ? 1 : 0) - (any(L.move.left) ? 1 : 0);
+    let my = (any(L.move.down) ? 1 : 0) - (any(L.move.up) ? 1 : 0);
+    const pad = this.pad();
+    const padDown = (i) => !!(pad && pad.buttons[i] && pad.buttons[i].pressed);
+    if (pad) {
+      const ax = pad.axes[0] || 0, ay = pad.axes[1] || 0;
+      const mag = Math.hypot(ax, ay);
+      if (mag > 0.22) { mx = ax; my = ay; }
+      if (padDown(14)) mx = -1; if (padDown(15)) mx = 1;
+      if (padDown(12)) my = -1; if (padDown(13)) my = 1;
+      const pause = padDown(9);
+      if (pause && !this.lastPadPause) this.pauseRequested = true;
+      this.lastPadPause = pause;
+    }
+    const ml = Math.hypot(mx, my);
+    if (ml > 1) { mx /= ml; my /= ml; }
+
+    let heldMask = 0;
+    for (let b = 0; b < BTN_COUNT; b++) {
+      const isDown = this.enabled && (any(L.btn[b] || []) || (PAD_BTN[b] || []).some(padDown));
+      if (isDown && !this.held[b]) { this.held[b] = true; this.downAt[b] = now; this.queue.push([b, 0, 0]); }
+      else if (!isDown && this.held[b]) {
+        this.held[b] = false;
+        const power = Math.min(1, (now - this.downAt[b]) / 1000 / CHARGE_FULL[b]);
+        this.queue.push([b, 1, Math.round(power * 1000) / 1000]);
+      }
+      if (this.held[b]) heldMask |= 1 << b;
+    }
+    const ev = this.queue;
+    this.queue = [];
+    if (!this.enabled) { mx = 0; my = 0; }
+    return { mx: Math.round(mx * 100) / 100, my: Math.round(my * 100) / 100, held: heldMask, ev };
+  }
+
+  // The gauge currently charging (most recently pressed kick button), for the HUD.
+  gauge(now = performance.now()) {
+    let best = -1, at = -1;
+    for (const b of [BTN.PASS, BTN.LOB, BTN.SHOOT, BTN.THROUGH]) {
+      if (this.held[b] && this.downAt[b] > at) { at = this.downAt[b]; best = b; }
+    }
+    if (best < 0) return null;
+    return { btn: best, power: Math.min(1, (now - at) / 1000 / CHARGE_FULL[best]) };
+  }
+
+  hasPad() { return !!this.pad(); }
+}
+
+export function controlsHelp(layoutId) {
+  const L = LAYOUTS[layoutId] || LAYOUTS.wasd;
+  const k = (b) => (L.btn[b] || []).map((c) => c.replace('Key', '').replace('Left', '').replace('Arrow', '')).join(' / ');
+  const mv = layoutId === 'arrows' ? 'Arrow keys' : 'W A S D';
+  return [
+    ['Move', mv, 'Left stick'],
+    ['Short pass  ·  Pressure', k(BTN.PASS), '✕'],
+    ['Lofted pass / Cross  ·  Slide tackle', k(BTN.LOB), '○'],
+    ['Shoot (hold for power)  ·  Teammate pressure', k(BTN.SHOOT), '□'],
+    ['Through ball  ·  Keeper rush', k(BTN.THROUGH), '△'],
+    ['Switch player', k(BTN.SWITCH), 'L1'],
+    ['Sprint', k(BTN.SPRINT), 'R1'],
+    ['Pause', 'Esc / P', 'Options'],
+  ];
+}
