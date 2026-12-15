@@ -1,6 +1,6 @@
 // App controller: menus, the local (vs CPU) loop, and the online loop.
-import { DT, PHASE, BTN, ANIM, MATCH_MINUTES, DIFFICULTY } from '../shared/constants.js';
-import { passCandidates, passRank, passAngle } from '../shared/sim/actions.js';
+import { DT, PHASE, BTN, ANIM, MATCH_MINUTES, DIFFICULTY, PITCH } from '../shared/constants.js';
+import { passCandidates, passRank, passAngle, shotAimY } from '../shared/sim/actions.js';
 import { LEAGUES, getTeam } from '../shared/teams.js';
 import { Match } from '../shared/sim/match.js';
 import { encodeSnapshot, decodeSnapshot } from '../shared/protocol.js';
@@ -141,6 +141,15 @@ function passTarget(s, seat, setup, inp, now) {
   return list[Math.min(passRank((now - input.downAt[BTN.PASS]) / 1000), list.length - 1)].id;
 }
 
+// Where the shot will go while □ is held: the same cone the simulation reads on release.
+function shotAim(s, seat, inp) {
+  const c = s.cursors[seat];
+  if (c < 0 || s.owner !== c || !input.held[BTN.SHOOT]) return null;
+  const me = s.players[c];
+  const dir = c < 11 ? s.dir0 : -s.dir0;
+  return { x: dir * PITCH.HL, y: shotAimY(dir, s.ball.x, s.ball.y, inp.mx || 0, inp.my || 0, me.face) };
+}
+
 function excitement(s) {
   return Math.max(0, (Math.abs(s.ball.x) - 25) / 27);
 }
@@ -186,6 +195,7 @@ class LocalGame {
       mySeat: 0, humans: [true, false], snapCamera: this.snapCam,
       gauge: gaugeAllowed(view, 0) ? input.gauge(now) : null,
       passTarget: passTarget(view, 0, this.setup, inp, now),
+      shotAim: shotAim(view, 0, inp),
       hint: restartHint(view, 0), status: this.opts.diffLabel,
     });
     this.snapCam = false;
@@ -249,6 +259,7 @@ class OnlineGame {
       mySeat: this.seat, humans: [true, true], snapCamera: this.snapCam,
       gauge: gaugeAllowed(view, this.seat) ? input.gauge(now) : null,
       passTarget: passTarget(view, this.seat, this.setup, inp, now),
+      shotAim: shotAim(view, this.seat, inp),
       hint: this.peerAway ? 'Opponent disconnected — match paused while they reconnect' : restartHint(view, this.seat),
       status: `Online · ${Math.round(net.rtt)} ms · you are ${this.seat === 0 ? 'blue' : 'red'} cursor`,
     });

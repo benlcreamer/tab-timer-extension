@@ -164,8 +164,7 @@ export function shapeTarget(m, p) {
 
 // Meet a pass: get to the point on its path chosen by Match.updateReceiver just before the ball
 // does, then settle and face it. No faster than needed, so he arrives balanced.
-export function receive(m, p) {
-  const pt = m.recv.pt;
+export function receive(m, p, pt = m.recv.pt) {
   const dx = pt.x - p.x, dy = pt.y - p.y;
   const d = Math.hypot(dx, dy);
   if (d < 0.3) { p.dvx = 0; p.dvy = 0; p.sprint = false; return; }
@@ -408,8 +407,10 @@ function decide(m, p) {
       if (segDist(o.x, o.y, p.x, p.y, gx, 0).d < 1.1) xg *= 0.6;
     }
     const gk = m.players[m.teams[1 - p.team].keeper];
-    const dy = (gk.y > 0 ? -1 : 1) * (0.35 + m.rand() * 0.5);
-    opts.push({ type: 'shoot', score: xg * 1.3 + (dG < 12 ? 0.25 : 0) - 0.05, power: clamp(0.42 + dG * 0.006 + gauss(m.rand) * 0.05, 0.32, 0.74), dx: dir, dy });
+    // Aim at a spot away from the keeper, by pointing the stick at it (read through the shot cone).
+    const ty = (gk.y > 0 ? -1 : 1) * (0.3 + m.rand() * 0.6) * GOAL_HW;
+    const ax = gx - p.x, ay = ty - p.y, al = Math.hypot(ax, ay) || 1;
+    opts.push({ type: 'shoot', score: xg * 1.3 + (dG < 12 ? 0.25 : 0) - 0.05, power: clamp(0.42 + dG * 0.006 + gauss(m.rand) * 0.05, 0.32, 0.74), dx: ax / al, dy: ay / al });
   }
 
   // Passes
@@ -500,11 +501,12 @@ function planSave(m, gk, T, cross) {
   const dy = pt.y - gk.y, dz = pt.z;
   const speed = Math.hypot(b.vx, b.vy, b.vz);
   const g = gk.a.gk;
-  const reaction = (0.2 - g * 0.0011) * m.gkReactMul(T.index);
+  const reaction = (0.3 - g * 0.0012) * m.gkReactMul(T.index);
   const tAvail = pt.t - reaction;
-  const diveSpeed = 4.2 + g * 0.03;
-  const maxDive = 2.5 + g * 0.012;
-  const reach = tAvail > 0 ? Math.min(maxDive, 0.95 + diveSpeed * tAvail) : 0.7;
+  // Lateral reach: about 1 m standing, up to about 3 m at full stretch after a dive of ~0.5 s.
+  const diveSpeed = 3.7 + g * 0.012;
+  const maxDive = 2.35 + g * 0.008;
+  const reach = tAvail > 0 ? Math.min(maxDive, 0.9 + diveSpeed * tAvail) : 0.7;
   let success, aimAt = pt.y;
   if (m.penalty && m.penalty.active) {
     // CPU keepers sometimes read the taker; human keepers dive where the stick was held.
@@ -519,8 +521,8 @@ function planSave(m, gk, T, cross) {
     const need = Math.hypot(Math.abs(dy), Math.max(0, dz - 1.75));
     const margin = reach - need;
     const pSave = margin > 0
-      ? clamp(0.6 + margin * 0.45 + (g - 70) * 0.012 - Math.max(0, speed - 26) * 0.02, 0.2, 0.97)
-      : margin > -0.3 ? 0.08 : 0;
+      ? clamp(0.4 + margin * 0.5 + (g - 70) * 0.01 - Math.max(0, speed - 20) * 0.025, 0.12, 0.96)
+      : margin > -0.25 ? 0.06 : 0;
     success = m.rand() < pSave;
   }
   const catchIt = success && speed < 15 + g * 0.1 && Math.abs(dy) < 1.6 && dz < 2.0 && m.rand() < 0.5 + g * 0.004;

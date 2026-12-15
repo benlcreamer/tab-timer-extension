@@ -385,6 +385,7 @@ export class Renderer {
       this.drawCursor(s, id, t, ui);
     }
     if (ui.passTarget >= 0) this.drawPassTarget(s, ui.passTarget, CURSOR_COL[ui.mySeat]);
+    if (ui.shotAim) this.drawShotAim(s, ui.shotAim, CURSOR_COL[ui.mySeat]);
   }
 
   // Four faint shadows, one from each floodlight pylon, plus a darker contact patch under the feet.
@@ -551,6 +552,23 @@ export class Renderer {
   }
 
   // Who the pass will go to while ✕ is held: a ring at his feet and a small chevron.
+  drawShotAim(s, aim, col) {
+    const ctx = this.ctx;
+    const b = s.ball;
+    const from = this.P(b.x, b.y, 0.2), to = this.P(aim.x, aim.y, 1.0);
+    const g0 = this.P(aim.x, aim.y, 0), g1 = this.P(aim.x, aim.y, 2.0);
+    ctx.save();
+    ctx.strokeStyle = col; ctx.globalAlpha = 0.55; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+    ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(to.x, to.y); ctx.stroke();
+    ctx.setLineDash([]); ctx.globalAlpha = 1;
+    const r = clamp(Math.abs(g1.y - g0.y) * 0.3, 4, 14);
+    ctx.lineWidth = 2; ctx.strokeStyle = '#fff';
+    ctx.beginPath(); ctx.arc(to.x, to.y, r, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = col;
+    ctx.beginPath(); ctx.moveTo(to.x - r * 1.5, to.y); ctx.lineTo(to.x + r * 1.5, to.y); ctx.moveTo(to.x, to.y - r * 1.5); ctx.lineTo(to.x, to.y + r * 1.5); ctx.stroke();
+    ctx.restore();
+  }
+
   drawPassTarget(s, id, col) {
     const ctx = this.ctx;
     const p = s.players[id];

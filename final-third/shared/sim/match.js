@@ -239,6 +239,17 @@ export class Match {
     if (ml > 1) { mx /= ml; my /= ml; }
     const speed = sprint ? ai.sprintSpeed(c) : ai.jogSpeed(c);
 
+    // Shooting: while □ is held (and through the wind-up) the stick aims the shot, not the
+    // player; he carries on the way he was going.
+    const aiming = owner && owner.id === c.id && !b.hands && (((held >> BTN.SHOOT) & 1) || (c.pending && c.pending.type === 'shoot'));
+    if (aiming) {
+      if (T.shotLock == null) T.shotLock = Math.hypot(c.vx, c.vy) > 0.5 ? Math.atan2(c.vy, c.vx) : c.face;
+      const sp = Math.min(Math.hypot(c.vx, c.vy), sprint ? ai.sprintSpeed(c) : ai.jogSpeed(c));
+      c.dvx = Math.cos(T.shotLock) * sp; c.dvy = Math.sin(T.shotLock) * sp;
+      c.sprint = sprint;
+      return;
+    }
+    T.shotLock = null;
     if (T.pressHeld && owner && owner.team !== t) {
       this.humanPress(T, c, owner, sprint, ml > 0.2 ? [mx * speed, my * speed] : null);
       return;
@@ -255,8 +266,7 @@ export class Match {
     // Locked receiver: he comes to meet the pass whatever the stick says; the stick only nudges
     // him (up to 30%), and he re-aims at the ball's path every tick so it still reaches him.
     if (b.owner < 0 && this.recv && this.recv.id === c.id && this.recv.pt) {
-      ai.receive(this, c);
-      if (ml > 0.2) { c.dvx = c.dvx * 0.7 + mx * speed * 0.3; c.dvy = c.dvy * 0.7 + my * speed * 0.3; }
+      ai.receive(this, c, this.receiverPoint(c, ml > 0.2 ? mx : 0, ml > 0.2 ? my : 0));
       return;
     }
     // Other balls aimed at him (crosses, runs in behind): hands-off until the stick is touched.
@@ -298,6 +308,43 @@ export class Match {
       if (vl > cap) { c.dvx *= cap / vl; c.dvy *= cap / vl; }
     }
     if (d < 1.6 && !act.tackleFromBehind(this, c, owner)) act.tryTackle(this, c, owner);
+  }
+
+  // Locked receiver under your control: he stays on the ball's line, and the stick moves him
+  // along it. Toward the ball: come short and take it at the first point you can reach. Away from
+  // it: drop off and let it run (up to about 6 m further on). Sideways input is ignored.
+  receiverPoint(c, mx, my) {
+    const r = this.recv;
+    const b = this.ball;
+    const sp = Math.hypot(b.vx, b.vy);
+    if (sp < 0.5 || Math.hypot(mx, my) < 0.2) return r.pt;
+    const ux = b.vx / sp, uy = b.vy / sp;
+    const along = mx * ux + my * uy;
+    const path = this.ballPath;
+    if (along < -0.35) {
+      const v = ai.sprintSpeed(c);
+      for (const s of path) {
+        if (s.z > 1.7 || s.t < r.pt.t * 0.2) continue;
+        if (Math.hypot(s.x - c.x, s.y - c.y) - 0.45 <= v * Math.max(0, s.t - 0.12)) return s.t < r.pt.t ? s : r.pt;
+      }
+      return r.pt;
+    }
+    if (along > 0.35) {
+      // Up to 6 m past where he'd have met it when it was played (fixed, so he can't run away from
+      // it), and never past where the ball comes to rest.
+      const base = r.base || r.pt;
+      const want = 6 * Math.min(1, along);
+      let best = r.pt;
+      for (let k = 1; k < path.length; k++) {
+        const s = path[k];
+        if (s.z > 1.7) continue;
+        if (Math.hypot(s.x - path[k - 1].x, s.y - path[k - 1].y) < 0.02) break; // ball has stopped
+        if ((s.x - base.x) * ux + (s.y - base.y) * uy > want) break;
+        if (s.t >= r.pt.t) best = s;
+      }
+      return best;
+    }
+    return r.pt;
   }
 
   crossLocked(t, c) {
@@ -483,6 +530,7 @@ export class Match {
       ? (r.target && meet(sp, r.target.x - dir * 2)) || meet(sp, r.fromX + dir * 1.5) || meet(sp)
       : meet(ai.jogSpeed(p));
     r.pt = first || meet(ai.sprintSpeed(p)) || path[path.length - 1] || { x: b.x, y: b.y, z: 0, t: 0 };
+    if (!r.base) r.base = { x: r.pt.x, y: r.pt.y }; // where he'd have met it when it was played
     r.sprint = r.urgent;
     this.chaser[r.team] = p.id; this.chasePt[r.team] = r.pt; this.chaseT[r.team] = r.pt.t;
   }

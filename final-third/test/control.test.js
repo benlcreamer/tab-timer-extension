@@ -261,7 +261,7 @@ test('an opposition cross locks your defender onto where it comes down', () => {
   Object.assign(m.ball, { x: wing.x, y: wing.y - 0.4, z: 0, vx: 0, vy: 0, vz: 0 });
   m.possess(wing);
   D.cursor = dm.id;
-  act.startKick(m, wing, 'lob', 0.55, 0, 0);
+  act.startKick(m, wing, 'lob', 0.25, 0, 0); // near post, where the centre-back is
   for (let i = 0; i < 40 && m.ball.owner === wing.id; i++) m.step([N, N]);
   m.step([N, N]);
   assert.ok(m.crossFlight, 'the cross is in the air');
@@ -299,4 +299,147 @@ test('the back line holds a sensible height and nobody waits in the box at a goa
   const inBox = T.players.map((id) => g.players[id])
     .filter((p) => p.role !== 'GK' && Math.abs(p.x - own) < PITCH.BOX_D && Math.abs(p.y) < PITCH.BOX_HW);
   assert.equal(inBox.length, 0, `in the box: ${inBox.map((p) => p.pos).join(' ')}`);
+});
+
+test('the shot cone: the stick aims the shot while □ is held, without turning the runner', () => {
+  const HL = PITCH.HL, GH = 3.66;
+  // From the penalty spot: straight = middle, 45 degrees either way = just inside a post.
+  assert.ok(Math.abs(act.shotAimY(1, HL - 11, 0, 1, 0, 0)) < 0.01);
+  const up = act.shotAimY(1, HL - 11, 0, 0.7, 0.7, 0), down = act.shotAimY(1, HL - 11, 0, 0.7, -0.7, 0);
+  assert.ok(up > GH - 1 && up < GH, `up: ${up}`);
+  assert.ok(down < -(GH - 1) && down > -GH, `down: ${down}`);
+  // Never outside the posts, from anywhere.
+  for (const [x, y] of [[HL - 20, 15], [HL - 6, -12], [0, 30]]) {
+    for (const a of [0, 1, 2, 3, 4, 5]) assert.ok(Math.abs(act.shotAimY(1, x, y, Math.cos(a), Math.sin(a), 0)) < GH);
+  }
+
+  const m = scene([true, false]);
+  const T = m.teams[0];
+  const st = m.players[T.players[9]];
+  st.x = T.dir * 20; st.y = 0; st.face = Math.atan2(0, T.dir);
+  give(m, st);
+  T.cursor = st.id;
+  for (let i = 0; i < 40; i++) m.step([{ mx: T.dir, my: 0, held: 0, ev: [] }, N]);
+  const heading = Math.atan2(st.vy, st.vx);
+  // Hold □ with the stick pushed hard sideways: he keeps running at goal.
+  m.step([{ mx: 0, my: 1, held: 1 << BTN.SHOOT, ev: [[BTN.SHOOT, 0]] }, N]);
+  for (let i = 0; i < 20; i++) m.step([{ mx: 0, my: 1, held: 1 << BTN.SHOOT, ev: [] }, N]);
+  assert.ok(Math.abs(Math.atan2(st.vy, st.vx) - heading) < 0.15, 'running line unchanged while aiming');
+  m.step([{ mx: T.dir * 0.7, my: 0.7, held: 0, ev: [[BTN.SHOOT, 1, 0.4]] }, N]);
+  for (let i = 0; i < 30 && !m.lastShot; i++) m.step([N, N]);
+  assert.ok(m.lastShot, 'the shot is struck');
+  const b = m.ball, t = (T.dir * HL - b.x) / b.vx;
+  assert.ok(b.y + b.vy * t > 0.5, 'and goes to the side the stick picked');
+});
+
+test('a placed shot from the edge of the box beats the keeper a fair share of the time', () => {
+  let goals = 0;
+  for (let seed = 1; seed <= 20; seed++) {
+    const m = scene([true, false], seed);
+    const T = m.teams[0], dir = T.dir, HL = PITCH.HL;
+    for (const p of m.players) if (p.team === 1 && p.role !== 'GK') p.x = -dir * 40;
+    const gk = m.players[m.teams[1].keeper]; gk.x = dir * (HL - 1); gk.y = 0;
+    const st = m.players[T.players[9]];
+    st.x = dir * (HL - 17); st.y = 0; st.face = Math.atan2(0, dir);
+    give(m, st);
+    T.cursor = st.id;
+    m.step([{ mx: dir, my: 0, held: 1 << BTN.SHOOT, ev: [[BTN.SHOOT, 0]] }, N]);
+    for (let i = 0; i < 25; i++) m.step([{ mx: dir * 0.7, my: 0.7, held: 1 << BTN.SHOOT, ev: [] }, N]);
+    m.step([{ mx: dir * 0.7, my: 0.7, held: 0, ev: [[BTN.SHOOT, 1, 0.45]] }, N]);
+    for (let i = 0; i < 200 && m.phase === PHASE.PLAY; i++) m.step([N, N]);
+    if (m.phase === PHASE.GOAL) goals++;
+  }
+  assert.ok(goals >= 4 && goals <= 16, `scored ${goals}/20`);
+});
+
+test('a locked receiver can let the pass run on, but not wander off its line', () => {
+  const run = (inp) => {
+    const m = scene([true, false], 3);
+    const T = m.teams[0], dir = T.dir;
+    for (const p of m.players) if (p.team === 1 && p.role !== 'GK') p.x = dir * 40;
+    const me = m.players[T.players[6]], mate = m.players[T.players[8]];
+    me.x = 0; me.y = 0; me.face = Math.atan2(0, dir);
+    mate.x = dir * 18; mate.y = 0;
+    give(m, me);
+    T.cursor = me.id;
+    act.startKick(m, me, 'pass', 0, dir, 0);
+    for (let i = 0; i < 30 && m.ball.owner === me.id; i++) m.step([N, N]);
+    const s = { mx: (inp[0] || 0) * dir, my: inp[1] || 0, held: 0, ev: [] };
+    for (let i = 0; i < 300 && m.ball.owner < 0; i++) m.step([s, N]);
+    assert.equal(m.ball.owner, mate.id);
+    return { x: (mate.x - dir * 18) * dir, y: mate.y };
+  };
+  const still = run([0, 0]), on = run([1, 0]), side = run([0, 1]);
+  assert.ok(on.x > still.x + 2.5, `let it run: ${on.x.toFixed(1)} vs ${still.x.toFixed(1)}`);
+  assert.ok(Math.abs(side.y - still.y) < 0.5, 'sideways input does not drag him off the line');
+});
+
+test('a through ball goes round a defender rather than straight to him', () => {
+  let mine = 0;
+  for (let seed = 1; seed <= 10; seed++) {
+    const m = scene([true, false], seed);
+    const T = m.teams[0], dir = T.dir;
+    for (const p of m.players) if (p.role !== 'GK') { p.x = (p.team === 0 ? -1 : 1) * dir * 48; p.y = (p.idx - 5) * 3 + (p.team ? 30 : 0); }
+    const me = m.players[T.players[6]], st = m.players[T.players[9]], cb = m.players[m.teams[1].players[2]];
+    me.x = -dir * 5; me.y = 0; me.face = Math.atan2(0, dir);
+    st.x = dir * 10; st.y = (seed % 5 - 2) * 0.6;
+    cb.x = st.x + dir * 9.5; cb.y = st.y; // right in the runner's path
+    give(m, me);
+    T.cursor = me.id;
+    act.startKick(m, me, 'through', 0.6, dir, 0);
+    for (let i = 0; i < 40 && m.ball.owner === me.id; i++) m.step([N, N]);
+    for (let i = 0; i < 300 && m.phase === PHASE.PLAY && m.ball.owner < 0; i++) m.step([N, N]);
+    if (m.ball.owner === st.id) mine++;
+  }
+  assert.ok(mine >= 8, `runner kept it ${mine}/10`);
+});
+
+test('crosses from by the byline go into the box: short press near post, long press back post', () => {
+  const run = (power, seed) => {
+    const m = scene([true, false], seed);
+    const T = m.teams[0], dir = T.dir, HL = PITCH.HL;
+    for (const p of m.players) if (p.team === 1 && p.role !== 'GK') p.x = -dir * 40;
+    const wing = m.players[T.players[7]], a1 = m.players[T.players[9]], a2 = m.players[T.players[10]];
+    wing.x = dir * (HL - 10); wing.y = 28; wing.face = Math.atan2(-1, 0); wing.a = { ...wing.a, pas: 85 };
+    a1.x = dir * (HL - 7); a1.y = 4; a2.x = dir * (HL - 8); a2.y = -5;
+    give(m, wing);
+    T.cursor = wing.id;
+    act.startKick(m, wing, 'lob', power, -dir, 0); // stick pointing back up the pitch
+    for (let i = 0; i < 40 && m.ball.owner === wing.id; i++) m.step([N, N]);
+    assert.ok(m.crossFlight, 'it is a cross');
+    const t = m.crossFlight.target;
+    assert.ok(Math.abs(t.x) > HL - PITCH.BOX_D && Math.abs(t.y) < PITCH.BOX_HW, 'lands in the box');
+    return { nearSide: t.y > 0, toA1: m.ball.receiver === a1.id, toA2: m.ball.receiver === a2.id };
+  };
+  let near = 0, far = 0, nearMan = 0, farMan = 0;
+  for (let seed = 1; seed <= 10; seed++) {
+    const a = run(0.2, seed), b = run(0.9, seed);
+    if (a.nearSide) near++;
+    if (!b.nearSide) far++;
+    if (a.toA1) nearMan++;
+    if (b.toA2) farMan++;
+  }
+  assert.equal(nearMan, 10, 'short press: aimed at the near-post attacker');
+  assert.equal(farMan, 10, 'long press: aimed at the back-post attacker');
+  assert.ok(near >= 8 && far >= 8, `near side ${near}/10, far side ${far}/10`);
+});
+
+test('a better crosser puts it closer to his man', () => {
+  const spread = (pas) => {
+    let sum = 0;
+    for (let seed = 1; seed <= 20; seed++) {
+      const m = scene([true, false], seed);
+      const T = m.teams[0], dir = T.dir, HL = PITCH.HL;
+      const wing = m.players[T.players[7]], a1 = m.players[T.players[9]];
+      wing.x = dir * (HL - 10); wing.y = 28; wing.face = Math.atan2(-1, 0); wing.a = { ...wing.a, pas };
+      a1.x = dir * (HL - 6); a1.y = 3;
+      give(m, wing);
+      act.startKick(m, wing, 'lob', 0.2, dir, 0);
+      for (let i = 0; i < 40 && m.ball.owner === wing.id; i++) m.step([N, N]);
+      sum += Math.hypot(m.crossFlight.target.x - a1.x, m.crossFlight.target.y - a1.y);
+    }
+    return sum / 20;
+  };
+  const good = spread(90), poor = spread(50);
+  assert.ok(poor > good * 1.5, `average miss: good ${good.toFixed(2)} m, poor ${poor.toFixed(2)} m`);
 });
