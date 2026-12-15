@@ -33,10 +33,11 @@ function clampToPitch(pt, margin = 1.2) {
   return pt;
 }
 
-// Assisted target selection: the teammate in the pressed direction whose distance best matches
-// the power gauge. This is the core of "gauge passing".
+// Assisted target selection. Short passes (✕) have no gauge: the teammate most in line with the
+// stick wins, nearer ones slightly preferred. Lobbed and through balls use the gauge to choose
+// between near and far targets in that direction.
 export function selectMate(m, p, ang, power, mode) {
-  const pref = mode === 'lob' ? 16 + power * 42 : mode === 'through' ? 8 + power * 30 : 5 + power * 30;
+  const pref = mode === 'lob' ? 16 + power * 42 : mode === 'through' ? 8 + power * 30 : 13;
   const T = m.teams[p.team];
   let best = null, bestScore = Infinity;
   for (const cone of [0.8, 1.35]) {
@@ -49,7 +50,9 @@ export function selectMate(m, p, ang, power, mode) {
       if (d < 3) continue;
       const a = Math.abs(angDiff(ang, Math.atan2(dy, dx)));
       if (a > cone) continue;
-      let score = a * 1.7 + (Math.abs(d - pref) / (pref + 6)) * 1.1;
+      let score = mode === 'pass'
+        ? a * 2.0 + Math.abs(d - pref) / 45 + Math.max(0, d - 32) * 0.04
+        : a * 1.7 + (Math.abs(d - pref) / (pref + 6)) * 1.1;
       if (q.role === 'GK') score += mode === 'pass' ? 0.6 : 3;
       if (mode === 'through') score -= clamp(((q.x - p.x) * T.dir) / 30, -0.3, 0.4);
       if (score < bestScore) { bestScore = score; best = q; }
@@ -84,6 +87,7 @@ export function startKick(m, p, type, power, dx, dy, opts = {}) {
   const turn = Math.abs(angDiff(p.face, kickAng)) / Math.PI;
   const base = { pass: 0.05, through: 0.07, lob: 0.12, cross: 0.12, shoot: 0.14 }[plan.type];
   plan.t = opts.instant ? 0 : (opts.first ? 0.02 : base) + turn * 0.22;
+  plan.t0 = plan.t;
   plan.kickAng = kickAng;
   p.pending = plan;
   return true;
@@ -137,7 +141,7 @@ export function executeKick(m, p, plan) {
     const v0 = Math.min(groundSpeedFor(d, va), 30);
     const err = kickError(m, p, Math.atan2(ty - sy, tx - sx), p.a.pas) * 0.035;
     const a = Math.atan2(ty - sy, tx - sx) + gauss(m.rand) * err;
-    m.kickBall(p, Math.cos(a) * v0, Math.sin(a) * v0, 0, { receiver: mate ? mate.id : -1, target: { x: tx, y: ty }, noOffside, power: plan.power, kind: 'pass' });
+    m.kickBall(p, Math.cos(a) * v0, Math.sin(a) * v0, 0, { receiver: mate ? mate.id : -1, target: { x: tx, y: ty }, noOffside, power: plan.power, kind: 'pass', eta: groundTimeFor(d, v0), urgent: true });
     if (mate) mate.runTo = { x: tx, y: ty, t: 3 };
     return;
   }
@@ -162,28 +166,30 @@ export function executeKick(m, p, plan) {
     hs *= 1 + gauss(m.rand) * err * 0.6;
     const z0 = b.z > 0.2 ? b.z : PHYS.BALL_R;
     const vz = launchVz(0, Tf, z0);
-    m.kickBall(p, Math.cos(a) * hs, Math.sin(a) * hs, vz, { receiver: mate ? mate.id : -1, target: { x: tx, y: ty }, noOffside, power: plan.power, kind: 'pass' });
+    m.kickBall(p, Math.cos(a) * hs, Math.sin(a) * hs, vz, { receiver: mate ? mate.id : -1, target: { x: tx, y: ty }, noOffside, power: plan.power, kind: 'pass', eta: Tf });
     if (mate) mate.runTo = { x: tx, y: ty, t: Tf + 0.5 };
     return;
   }
 
-  // Ground pass (or keeper throw / short throw-in).
+  // Ground pass (or keeper throw / short throw-in). No gauge: the pace comes from the distance,
+  // firm enough to beat a lazy defender, soft enough to arrive under control. The receiver is
+  // locked onto it and comes to meet it (see Match.updateReceiver), so it is aimed only slightly
+  // ahead of where he is running.
+  const arrive = (dd) => clamp(5.4 + dd * 0.08, 6, 9);
   if (mate) {
     let t = 0.8;
     for (let i = 0; i < 3; i++) {
-      tx = mate.x + mate.vx * t * 0.75; ty = mate.y + mate.vy * t * 0.75;
+      tx = mate.x + mate.vx * t * 0.4; ty = mate.y + mate.vy * t * 0.4;
       const d = Math.hypot(tx - sx, ty - sy);
-      const v0 = groundSpeedFor(d, 5 + plan.power * 3);
-      t = groundTimeFor(d, v0);
+      t = groundTimeFor(d, groundSpeedFor(d, arrive(d)));
       if (!isFinite(t)) t = 1.5;
     }
   } else if (plan.target) { tx = plan.target.x; ty = plan.target.y; }
   else {
-    const len = 6 + plan.power * 26;
-    tx = sx + Math.cos(plan.ang) * len; ty = sy + Math.sin(plan.ang) * len;
+    tx = sx + Math.cos(plan.ang) * 11; ty = sy + Math.sin(plan.ang) * 11;
   }
   const d = Math.hypot(tx - sx, ty - sy);
-  let v0 = Math.min(groundSpeedFor(d, 5 + plan.power * 3), 29);
+  let v0 = Math.min(groundSpeedFor(d, arrive(d)), 29);
   const err = kickError(m, p, Math.atan2(ty - sy, tx - sx), p.a.pas) * 0.028;
   const a = Math.atan2(ty - sy, tx - sx) + gauss(m.rand) * err;
   v0 *= 1 + gauss(m.rand) * err * 0.5;
@@ -191,9 +197,9 @@ export function executeKick(m, p, plan) {
     // Thrown: leaves the hands at chest/head height and drops quickly.
     const z0 = b.z;
     v0 = Math.min(v0, restart === 'throw' ? 14 : 18);
-    m.kickBall(p, Math.cos(a) * v0, Math.sin(a) * v0, launchVz(0, Math.max(0.35, d / v0 * 0.55), z0), { receiver: mate ? mate.id : -1, noOffside, power: plan.power, kind: 'pass' });
+    m.kickBall(p, Math.cos(a) * v0, Math.sin(a) * v0, launchVz(0, Math.max(0.35, d / v0 * 0.55), z0), { receiver: mate ? mate.id : -1, noOffside, power: plan.power, kind: 'pass', eta: d / v0 * 1.3 });
   } else {
-    m.kickBall(p, Math.cos(a) * v0, Math.sin(a) * v0, 0, { receiver: mate ? mate.id : -1, noOffside, power: plan.power, kind: 'pass' });
+    m.kickBall(p, Math.cos(a) * v0, Math.sin(a) * v0, 0, { receiver: mate ? mate.id : -1, noOffside, power: plan.power, kind: 'pass', eta: groundTimeFor(d, v0) });
   }
 }
 
@@ -238,9 +244,9 @@ function shoot(m, p, plan) {
   else aimY = (m.rand() - 0.5) * 2.2;
   if (plan.restart === 'penalty') aimY = Math.abs(plan.dy) > 0.3 ? Math.sign(plan.dy) * (GOAL_HW - 0.7) : (m.rand() - 0.5) * 1.2;
   const err = kickError(m, p, Math.atan2(aimY - b.y, gx - b.x), p.a.sho) * (plan.first ? 1.25 : 1);
-  const sigmaY = (0.22 + distG * 0.03) * err + (power > 0.85 ? (power - 0.85) * 4 : 0);
+  const sigmaY = (0.35 + distG * 0.065) * err + (power > 0.85 ? (power - 0.85) * 4 : 0);
   aimY += gauss(m.rand) * sigmaY;
-  let h = 0.1 + Math.pow(power, 1.8) * 3.1 * (0.72 + distG / 60) + gauss(m.rand) * (0.15 + distG * 0.008) * err;
+  let h = 0.1 + Math.pow(power, 1.8) * 3.1 * (0.72 + distG / 60) + gauss(m.rand) * (0.22 + distG * 0.02) * err;
   if (plan.restart === 'penalty') h = 0.2 + Math.pow(power, 2) * 2.9 + gauss(m.rand) * 0.2;
   h = Math.max(0.05, h);
   const body = Math.abs(angDiff(p.face, Math.atan2(aimY - b.y, gx - b.x))) / Math.PI;

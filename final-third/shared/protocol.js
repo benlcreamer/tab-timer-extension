@@ -8,6 +8,7 @@ function animOf(m, p) {
   if (p.state === 'slide') return ANIM.SLIDE;
   if (p.state === 'down') return ANIM.DOWN;
   if (p.state === 'dive') return ANIM.DIVE;
+  if (p.pending) return m.ball.hands && p.role !== 'GK' ? ANIM.THROW : ANIM.KICK; // wind-up
   if (p.animT > 0) return p.anim;
   if (p.jumpT > 0) return ANIM.JUMP;
   const b = m.ball;
@@ -25,6 +26,14 @@ export function encodeSnapshot(m, events = m.events) {
     if (anim === ANIM.RUN) ex = Math.round(Math.hypot(q.vx, q.vy) * 10);
     else if (anim === ANIM.DIVE) ex = q.diveDir * Math.round(q.diveH * 100);
     else if (anim === ANIM.JUMP) ex = Math.round(Math.max(0, Math.sin(Math.PI * (1 - q.jumpT / 0.45))) * 55);
+    else if (anim === ANIM.KICK || anim === ANIM.THROW || anim === ANIM.TACKLE) {
+      // Swing progress 0..1: 0 start of the back-lift, 0.5 contact, 1 end of the follow-through.
+      // Thousands digit: 0 pass, 1 lofted, 2 shot (bigger swing).
+      const pl = q.pending;
+      const k = pl ? 0.5 * (1 - (pl.t0 > 0 ? Math.max(0, pl.t) / pl.t0 : 0)) : 0.5 + 0.5 * (1 - Math.max(0, q.animT) / 0.3);
+      const kind = pl ? (pl.type === 'shoot' ? 2 : pl.type === 'pass' ? 0 : 1) : (q.kickKind || 0);
+      ex = kind * 1000 + Math.round(k * 100);
+    }
     const o = i * PLAYER_FIELDS;
     p[o] = r2(q.x); p[o + 1] = r2(q.y); p[o + 2] = r2(q.face);
     p[o + 3] = anim; p[o + 4] = Math.floor(q.runPhase * 100); p[o + 5] = ex;

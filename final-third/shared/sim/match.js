@@ -2,7 +2,7 @@
 // browser (vs CPU) and on the server (online), where it is the single source of truth.
 
 import { DT, PITCH, PHYS, BTN, PHASE, ANIM } from '../constants.js';
-import { clamp, angDiff, turnToward, mulberry32 } from '../util.js';
+import { clamp, angDiff, turnToward, mulberry32, segDist } from '../util.js';
 import { getTeam, resolveKits } from '../teams.js';
 import { FORMATIONS } from './formations.js';
 import { stepBall, predictPath } from './physics.js';
@@ -20,7 +20,7 @@ function makePlayer(id, team, idx, pd, form) {
     home: { fx: form[1], fy: form[2] },
     x: 0, y: 0, vx: 0, vy: 0, face: 0, dvx: 0, dvy: 0, sprint: false,
     stamina: 1, state: 'normal', stateT: 0, kickCd: 0, tackleCd: 0, slowT: 0, jumpT: 0,
-    anim: ANIM.IDLE, animT: 0, runPhase: 0, touchPhase: 0, touchExt: 0, sprintT: 0,
+    anim: ANIM.IDLE, animT: 0, runPhase: 0, touchPhase: 0, touchExt: 0, sprintT: 0, kickKind: 0,
     pending: null, buffer: null, runTo: null, runT: 0, runTarget: null, decT: 0, possT: 0, holdT: 0,
     savePlan: null, diveDir: 0, diveH: 0, slideHit: false, humanCtl: false, dribbleSprint: false, spot: null,
   };
@@ -64,6 +64,7 @@ export class Match {
     this.ballPath = [];
     this.possTeam = 0;
     this.touchSeq = 0;
+    this.recv = null; // the teammate a pass is locked onto (see updateReceiver)
     this.offside = null;
     this.lastPass = null;
     this.lastShot = null;
@@ -147,8 +148,9 @@ export class Match {
     const b = this.ball;
     this.ballPath = b.owner < 0 ? predictPath(b, 2.5, 3) : [];
     ai.prepare(this);
+    this.updateReceiver();
     for (const p of this.players) p.humanCtl = false;
-    for (let t = 0; t < 2; t++) if (this.teams[t].human) this.applyHuman(t, inputs[t]);
+    for (let t = 0; t < 2; t++) if (this.teams[t].human) { this.autoCursor(t); this.applyHuman(t, inputs[t]); }
     if (this.phase !== PHASE.PLAY) return; // a human action (e.g. foul) stopped play
     this.autoSwitchLoose();
     for (const p of this.players) {
@@ -183,6 +185,8 @@ export class Match {
     inp = inp || NEUTRAL;
     this.lastInput[t] = inp;
     const held = inp.held | 0;
+    const active = Math.hypot(inp.mx || 0, inp.my || 0) > 0.15 || held || (inp.ev && inp.ev.length);
+    T.idleT = active ? 0 : (T.idleT || 0) + DT;
     const sprint = !!((held >> BTN.SPRINT) & 1);
     const owner = b.owner >= 0 ? this.players[b.owner] : null;
     const defending = !!owner && owner.team !== t;
@@ -224,6 +228,8 @@ export class Match {
     c.humanCtl = true;
     if (c.state !== 'normal') return;
     if (b.owner === c.id && b.hands) { ai.keeperHold(this, c); return; }
+    // Keeper with the ball at his feet: if you leave him alone, he plays it himself.
+    if (c.role === 'GK' && b.owner === c.id && T.idleT > 0.8) { c.humanCtl = false; return; }
     let mx = inp.mx || 0, my = inp.my || 0;
     const ml = Math.hypot(mx, my);
     if (ml > 1) { mx /= ml; my /= ml; }
@@ -236,7 +242,14 @@ export class Match {
       if (d < 1.25) act.tryTackle(this, c, owner);
       return;
     }
-    // Hands-off receiver: let the AI bring him to the ball until the stick is touched.
+    // Locked receiver: he comes to meet the pass whatever the stick says; the stick only nudges
+    // him (up to 30%), and he re-aims at the ball's path every tick so it still reaches him.
+    if (b.owner < 0 && this.recv && this.recv.id === c.id && this.recv.pt) {
+      ai.receive(this, c);
+      if (ml > 0.2) { c.dvx = c.dvx * 0.7 + mx * speed * 0.3; c.dvy = c.dvy * 0.7 + my * speed * 0.3; }
+      return;
+    }
+    // Other balls aimed at him (crosses, runs in behind): hands-off until the stick is touched.
     if (ml < 0.15 && b.owner < 0 && (b.receiver === c.id || (c.runTo && c.runTo.t > 0))) { c.humanCtl = false; return; }
     c.dvx = mx * speed; c.dvy = my * speed;
     c.sprint = sprint && ml > 0.2;
@@ -275,7 +288,7 @@ export class Match {
       const d = Math.hypot(p.x - px, p.y - py) - goalSide;
       if (d < bd) { bd = d; best = id; }
     }
-    if (best >= 0) { T.cursor = best; T.switchCd = 0.6; }
+    if (best >= 0) { T.cursor = best; T.switchCd = 0.6; T.manualSeq = this.touchSeq; }
   }
 
   autoSwitch(t, minGain) {
@@ -293,7 +306,7 @@ export class Match {
     const b = this.ball;
     if (b.owner >= 0) return;
     for (const T of this.teams) {
-      if (!T.human || T.switchCd > 0) continue;
+      if (!T.human || T.switchCd > 0 || T.manualSeq === this.touchSeq) continue;
       const ch = this.chaser[T.index];
       if (ch < 0 || ch === T.cursor || this.players[ch].role === 'GK' || b.receiver === T.cursor) continue;
       const pt = this.chasePt[T.index];
@@ -304,6 +317,100 @@ export class Match {
         T.cursor = ch; T.switchCd = 1.0;
       }
     }
+  }
+
+  // --- Receiving and cursor management -------------------------------------------------------
+  // A pass is locked onto its receiver: each tick he is sent to the earliest point on the ball's
+  // path he can reach comfortably, and teammates leave it to him. Opponents can still cut it out.
+  updateReceiver() {
+    const r = this.recv;
+    if (!r) return;
+    const b = this.ball;
+    const p = this.players[r.id];
+    r.ttl -= DT;
+    if (b.owner >= 0 || this.touchSeq !== r.seq || b.receiver !== r.id || r.ttl <= 0 || p.state !== 'normal') {
+      this.recv = null;
+      return;
+    }
+    const path = this.ballPath;
+    const meet = (speed) => {
+      for (const s of path) {
+        if (s.z > 1.7) continue;
+        if (Math.hypot(s.x - p.x, s.y - p.y) - 0.45 <= speed * Math.max(0, s.t - 0.12)) return s;
+      }
+      return null;
+    };
+    // Into space (through balls): run onto it at full pace. To feet: meet it at a comfortable jog.
+    const first = r.urgent ? meet(ai.sprintSpeed(p) * 0.95) : meet(ai.jogSpeed(p));
+    r.pt = first || meet(ai.sprintSpeed(p)) || path[path.length - 1] || { x: b.x, y: b.y, z: 0, t: 0 };
+    r.sprint = r.urgent;
+    this.chaser[r.team] = p.id; this.chasePt[r.team] = r.pt; this.chaseT[r.team] = r.pt.t;
+  }
+
+  // Human teams' cursor while defending: follow the best-placed defender, unless the player
+  // switched by hand (that choice holds until the ball is next touched). An opponent's pass or
+  // shot always switches: to whoever can cut the pass out or reach the receiver, or to the
+  // defender best placed to block the shot.
+  autoCursor(t) {
+    const T = this.teams[t];
+    const b = this.ball;
+    if (!this.validCursor(T)) T.cursor = this.nearestToBall(t);
+    const ev = T.autoEvent;
+    if (ev) {
+      T.autoEvent = null;
+      const id = ev === 'shot' ? this.blocker(t) : this.interceptor(t);
+      if (id >= 0 && id !== T.cursor) { T.cursor = id; T.switchCd = 0.45; }
+      return;
+    }
+    const owner = b.owner >= 0 ? this.players[b.owner] : null;
+    if (!owner || owner.team === t || b.hands || T.switchCd > 0 || T.manualSeq === this.touchSeq) return;
+    const cur = this.players[T.cursor];
+    if (cur.state !== 'normal') return;
+    const score = (p) => Math.hypot(p.x - owner.x, p.y - owner.y) - ((p.x - owner.x) * T.dir < 0 ? 1.5 : 0);
+    const sc = score(cur);
+    if (T.pressHeld && Math.hypot(cur.x - owner.x, cur.y - owner.y) < 3) return; // mid-challenge
+    let best = -1, bs = Infinity;
+    for (const id of T.players) {
+      const p = this.players[id];
+      if (p.role === 'GK' || p.state !== 'normal') continue;
+      const v = score(p);
+      if (v < bs) { bs = v; best = id; }
+    }
+    if (best >= 0 && best !== T.cursor && sc - bs > 2.5) { T.cursor = best; T.switchCd = 0.4; }
+  }
+
+  interceptor(t) {
+    const r = this.recv;
+    const ch = this.chaser[t];
+    if (ch >= 0 && this.players[ch].role !== 'GK' && (!r || !r.pt || this.chaseT[t] <= r.pt.t + 0.25)) return ch;
+    const path = this.ballPath;
+    const tgt = r && r.pt ? r.pt : path.length ? path[Math.min(path.length - 1, 12)] : this.ball;
+    return this.nearestOutfield(t, tgt.x, tgt.y);
+  }
+
+  blocker(t) {
+    const T = this.teams[t];
+    const b = this.ball;
+    const gx = -T.dir * HL;
+    let best = -1, bs = Infinity;
+    for (const id of T.players) {
+      const p = this.players[id];
+      if (p.role === 'GK' || p.state !== 'normal') continue;
+      const v = segDist(p.x, p.y, b.x, b.y, gx, 0).d + Math.hypot(p.x - b.x, p.y - b.y) * 0.15;
+      if (v < bs) { bs = v; best = id; }
+    }
+    return best;
+  }
+
+  nearestOutfield(t, x, y) {
+    let best = -1, bd = Infinity;
+    for (const id of this.teams[t].players) {
+      const p = this.players[id];
+      if (p.role === 'GK' || p.state === 'down') continue;
+      const d = Math.hypot(p.x - x, p.y - y);
+      if (d < bd) { bd = d; best = id; }
+    }
+    return best;
   }
 
   // --- Kicks & touches ----------------------------------------------------------------------
@@ -335,11 +442,16 @@ export class Match {
     this.touchSeq++;
     p.kickCd = 0.3; p.pending = null; p.possT = 0;
     p.anim = wasHands && p.role !== 'GK' ? ANIM.THROW : ANIM.KICK; p.animT = 0.3;
+    p.kickKind = info.kind === 'shot' || info.kind === 'clear' ? 2 : vz > 2 ? 1 : 0; // for the animation
     const T = this.teams[p.team];
     if (info.kind === 'pass' || info.kind === 'cross') { T.stats.passes++; this.lastPass = { team: p.team }; } else this.lastPass = null;
     if (info.kind !== 'shot') this.lastShot = null;
     if (info.noOffside) this.offside = null; else this.flagOffside(p);
     if (T.human && b.receiver >= 0) { T.cursor = b.receiver; T.switchCd = 0.4; }
+    this.recv = info.kind === 'pass' && b.receiver >= 0
+      ? { id: b.receiver, team: p.team, seq: this.touchSeq, ttl: (info.eta ?? 2.5) + 1.0, pt: null, urgent: !!info.urgent } : null;
+    const O = this.teams[1 - p.team];
+    if (O.human) O.autoEvent = info.kind === 'shot' ? 'shot' : (info.kind === 'pass' || info.kind === 'cross' || info.kind === 'header') ? 'pass' : null;
     this.possTeam = p.team;
     this.emit(Math.hypot(vx, vy, vz) > 22 ? 'kickHard' : 'kick');
   }
@@ -381,7 +493,7 @@ export class Match {
     this.possTeam = p.team;
     if (T.human) T.cursor = p.id;
     const O = this.teams[1 - p.team];
-    if (O.human && prevTeam !== p.team) this.autoSwitch(O.index, 8);
+    if (O.human && prevTeam !== p.team) this.autoSwitch(O.index, 1);
     const bf = p.buffer;
     p.buffer = null;
     if (bf && !b.hands) act.startKick(this, p, bf.type, bf.power, bf.dx, bf.dy, { first: true });
@@ -489,7 +601,8 @@ export class Match {
       }
       p.x += p.vx * DT; p.y += p.vy * DT;
       this.clampPlayer(p);
-      p.runPhase = (p.runPhase + (ns * DT) / 2.0) % 1;
+      // One gait cycle (two steps) covers more ground the faster he runs: ~1.7m walking, ~4m sprinting.
+      p.runPhase = (p.runPhase + (ns * DT) / (1.2 + 0.33 * ns)) % 1;
       if (hasBall) {
         p.touchPhase = (p.touchPhase + (ns * DT) / (p.sprint ? 3.4 : 2.3)) % 1;
         p.touchExt = (Math.min(ns, 9) / 9) * (p.sprint ? 0.55 : 0.32) * (0.5 - 0.5 * Math.cos(2 * Math.PI * p.touchPhase));
@@ -637,7 +750,7 @@ export class Match {
     const b = this.ball;
     const isGK = best.role === 'GK' && ai.inOwnBox(this.teams[best.team], b.x, b.y);
     const rel = Math.hypot(b.vx - best.vx * 0.3, b.vy - best.vy * 0.3) + Math.abs(b.vz) * 0.2;
-    const ctrl = isGK ? 24 + best.a.gk * 0.1 : 16 + best.a.dri * 0.1;
+    const ctrl = (isGK ? 24 + best.a.gk * 0.1 : 16 + best.a.dri * 0.1) + (b.receiver === best.id ? 5 : 0);
     if (rel > ctrl) {
       const s = Math.hypot(b.vx, b.vy);
       b.vx = -b.vx * 0.25 + (this.rand() - 0.5) * s * 0.4;
@@ -740,7 +853,8 @@ export class Match {
       p.savePlan = null; p.runT = 0; p.runTo = null; p.spot = null; p.slowT = 0; p.animT = 0; p.diveDir = 0;
     }
     b.vx = 0; b.vy = 0; b.vz = 0; b.z = 0; b.spin = 0; b.inNet = 0; b.receiver = -1; b.cross = null;
-    this.offside = null; this.lastPass = null; this.lastShot = null;
+    this.offside = null; this.lastPass = null; this.lastShot = null; this.recv = null;
+    for (const T of this.teams) T.autoEvent = null;
   }
 
   // Put every player at their shape position for a ball at (x, y) owned by `team`.
@@ -971,7 +1085,10 @@ export class Match {
     if (D.human) {
       const inp = inputs[D.index] || NEUTRAL;
       for (const [btn, kind] of inp.ev || []) if (btn === BTN.SWITCH && kind === 0) this.switchCursor(D.index);
-      if (this.penalty) this.penalty.humanDive = Math.abs(inp.my) > 0.3 ? Math.sign(inp.my) : 0;
+      if (this.penalty) {
+        this.penalty.humanDive = Math.abs(inp.my) > 0.3 ? Math.sign(inp.my) : 0;
+        if (this.penalty.humanDive) this.penalty.humanSet = true;
+      }
     }
     if (taken) this.takeRestart();
     this.processPending();
@@ -985,7 +1102,7 @@ export class Match {
     if (this.penalty) {
       const D = this.teams[1 - this.penalty.team];
       this.penalty.active = true;
-      if (D.human) this.penalty.dive = this.penalty.humanDive;
+      if (D.human && this.penalty.humanSet) this.penalty.dive = this.penalty.humanDive;
       else {
         const r = this.rand();
         this.penalty.dive = r < 0.42 ? -1 : r < 0.58 ? 0 : 1;

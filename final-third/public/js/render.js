@@ -1,14 +1,29 @@
 // Canvas renderer: a broadcast-style side camera with true perspective, drawn in 2D.
 // Everything is rendered from decoded snapshots, so local and online play look identical.
 
-import { PITCH, ANIM, PHASE } from '../shared/constants.js';
+import { PITCH, PHASE, ANIM } from '../shared/constants.js';
 import { clamp } from '../shared/util.js';
+import { pose, ik, BONES } from './figure.js';
 
 const { HL, HW, GOAL_HW, GOAL_H, NET_D } = PITCH;
 const CAM = { back: 64, height: 30, zoom: 2.05, followY: 0.5 };
 const SKIN = ['#f1c7a5', '#e0ac85', '#c68863', '#8d5a3b', '#5e3b26'];
 const HAIR = ['#1f1b16', '#3b2a1a', '#6b4423', '#a0703a', '#d9b77a', '#111111'];
 const CURSOR_COL = ['#38bdf8', '#fb7185'];
+// Floodlight pylons at the four corners of the stadium (shadows point away from each).
+const LIGHTS = [[-HL - 22, -HW - 30], [HL + 22, -HW - 30], [-HL - 22, HW + 30], [HL + 22, HW + 30]];
+// Large faint tone variations across the grass: [x, y, rx, ry, colour].
+const PATCHES = (() => {
+  let seed = 11;
+  const r = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const out = [];
+  for (let i = 0; i < 10; i++) {
+    const light = r() < 0.5;
+    out.push([(r() * 2 - 1) * (HL + 4), (r() * 2 - 1) * (HW + 2), 5 + r() * 8, 4 + r() * 6,
+      light ? `rgba(190,215,120,${(0.04 + r() * 0.05).toFixed(3)})` : `rgba(10,40,15,${(0.05 + r() * 0.06).toFixed(3)})`]);
+  }
+  return out;
+})();
 const SPONSORS = ['KICKR', 'VOLTRA', 'NORTHWIND AIR', 'PITCHSIDE', 'OAKLEAF BANK', 'FIZZCO', 'TOUCHLINE TV', 'GRASSHOPPER'];
 
 export class Renderer {
@@ -77,6 +92,7 @@ export class Renderer {
   frame(s, dt, ui) {
     const ctx = this.ctx;
     if (!this.setup || !s) return;
+    this.time = performance.now() / 1000;
     this.updateCamera(s, dt, ui.snapCamera);
     this.fade = Math.max(0, this.fade - dt * 3.5);
     this.shake = Math.max(0, this.shake - dt);
@@ -163,44 +179,135 @@ export class Renderer {
 
   drawPitch() {
     const ctx = this.ctx;
+    const X0 = -HL - 10, X1 = HL + 10, Y0 = -HW - 4.2, Y1 = HW + 5;
+    // Mowing stripes run right out to the boards, as on a real pitch.
     const n = 18, w = (2 * HL) / n;
-    for (let i = 0; i < n; i++) {
-      const xa = -HL + i * w, xb = xa + w;
-      this.quad([[xa, -HW, 0], [xb, -HW, 0], [xb, HW, 0], [xa, HW, 0]], i % 2 ? '#3f8f45' : '#459a4b');
+    for (let k = Math.floor((X0 + HL) / w); k < Math.ceil((X1 + HL) / w); k++) {
+      const xa = Math.max(X0, -HL + k * w), xb = Math.min(X1, -HL + (k + 1) * w);
+      const a = this.P(xb, Y1, 0), b = this.P(xb, Y0, 0), c = this.P(xa, Y0, 0), d = this.P(xa, Y1, 0);
+      if (Math.max(a.x, b.x) < 0 || Math.min(c.x, d.x) > this.W) continue;
+      this.quad([[xa, Y0, 0], [xb, Y0, 0], [xb, Y1, 0], [xa, Y1, 0]], k & 1 ? '#3a8a41' : '#46994b');
     }
-    // Subtle vignette toward the far side.
-    const far = this.P(0, -HW, 0), near = this.P(0, HW, 0);
+    const grass = [[X0, Y0, 0], [X1, Y0, 0], [X1, Y1, 0], [X0, Y1, 0]];
+    // Uneven tone and worn areas: goalmouths, penalty spots and the centre circle take the most wear.
+    for (const pt of PATCHES) this.groundBlob(pt[0], pt[1], pt[2], pt[3], pt[4]);
+    for (const sd of [-1, 1]) {
+      this.groundBlob(sd * (HL - 2.6), 0, 3.2, 4.2, 'rgba(176,160,96,0.34)');
+      this.groundBlob(sd * (HL - 1.2), 0, 1.6, 2.6, 'rgba(160,140,82,0.32)');
+      this.groundBlob(sd * (HL - PITCH.PEN_SPOT), 0, 1.3, 1.1, 'rgba(170,155,95,0.26)');
+    }
+    this.groundBlob(0, 0, 3.4, 2.8, 'rgba(170,160,96,0.16)');
+    // Floodlight falloff: a touch darker toward the far stand and the corners.
+    const far = this.P(0, Y0, 0), near = this.P(0, Y1, 0);
     const g = ctx.createLinearGradient(0, far.y, 0, near.y);
-    g.addColorStop(0, 'rgba(0,0,0,0.18)'); g.addColorStop(0.5, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(255,255,255,0.04)');
-    this.quad([[-HL, -HW, 0], [HL, -HW, 0], [HL, HW, 0], [-HL, HW, 0]], g);
+    g.addColorStop(0, 'rgba(0,0,0,0.22)'); g.addColorStop(0.45, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(255,255,240,0.05)');
+    this.quad(grass, g);
 
-    ctx.strokeStyle = 'rgba(255,255,255,0.88)';
-    ctx.lineJoin = 'round';
-    const L = (pts) => {
-      ctx.beginPath();
-      let s = 0;
-      pts.forEach(([x, y], i) => { const p = this.P(x, y, 0); s += p.s; if (i) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y); });
-      ctx.lineWidth = Math.max(1, (s / pts.length) * 0.12);
-      ctx.stroke();
-    };
-    L([[-HL, -HW], [HL, -HW], [HL, HW], [-HL, HW], [-HL, -HW]]);
-    L([[0, -HW], [0, HW]]);
-    L(arc(0, 0, PITCH.CIRCLE_R, 0, Math.PI * 2, 56));
+    // Markings: 12 cm wide on the ground, so they foreshorten with distance like painted lines do.
+    ctx.fillStyle = 'rgba(240,246,238,0.92)';
+    const M = (pts, closed) => this.groundLine(pts, closed);
+    M([[-HL, -HW], [HL, -HW], [HL, HW], [-HL, HW]], true);
+    M([[0, -HW], [0, HW]]);
+    M(arc(0, 0, PITCH.CIRCLE_R, 0, Math.PI * 2, 64).slice(0, -1), true);
     for (const sd of [-1, 1]) {
       const gx = sd * HL;
-      L([[gx, -PITCH.BOX_HW], [gx - sd * PITCH.BOX_D, -PITCH.BOX_HW], [gx - sd * PITCH.BOX_D, PITCH.BOX_HW], [gx, PITCH.BOX_HW]]);
-      L([[gx, -PITCH.SIX_HW], [gx - sd * PITCH.SIX_D, -PITCH.SIX_HW], [gx - sd * PITCH.SIX_D, PITCH.SIX_HW], [gx, PITCH.SIX_HW]]);
+      M([[gx, -PITCH.BOX_HW], [gx - sd * PITCH.BOX_D, -PITCH.BOX_HW], [gx - sd * PITCH.BOX_D, PITCH.BOX_HW], [gx, PITCH.BOX_HW]]);
+      M([[gx, -PITCH.SIX_HW], [gx - sd * PITCH.SIX_D, -PITCH.SIX_HW], [gx - sd * PITCH.SIX_D, PITCH.SIX_HW], [gx, PITCH.SIX_HW]]);
       const px = gx - sd * PITCH.PEN_SPOT;
       const half = Math.acos((PITCH.BOX_D - PITCH.PEN_SPOT) / PITCH.CIRCLE_R);
       const mid = sd > 0 ? Math.PI : 0;
-      L(arc(px, 0, PITCH.CIRCLE_R, mid - half, mid + half, 20));
-      const spot = this.P(px, 0, 0);
-      ctx.fillStyle = 'rgba(255,255,255,0.9)';
-      ctx.beginPath(); ctx.ellipse(spot.x, spot.y, Math.max(1.5, spot.s * 0.15), Math.max(1, spot.s * 0.07), 0, 0, Math.PI * 2); ctx.fill();
-      for (const sy of [-1, 1]) L(arc(gx, sy * HW, 1, sd > 0 ? (sy > 0 ? Math.PI : Math.PI / 2) : (sy > 0 ? -Math.PI / 2 : 0), sd > 0 ? (sy > 0 ? 1.5 * Math.PI : Math.PI) : (sy > 0 ? 0 : Math.PI / 2), 8));
+      M(arc(px, 0, PITCH.CIRCLE_R, mid - half, mid + half, 24));
+      this.groundSpot(px, 0, 0.12);
+      for (const sy of [-1, 1]) {
+        const a0 = Math.atan2(-sy, -sd); // quarter circle facing into the pitch
+        M(arc(gx, sy * HW, 1, a0 - Math.PI / 4, a0 + Math.PI / 4, 8));
+      }
     }
-    const c = this.P(0, 0, 0);
-    ctx.beginPath(); ctx.ellipse(c.x, c.y, Math.max(1.5, c.s * 0.15), Math.max(1, c.s * 0.07), 0, 0, Math.PI * 2); ctx.fill();
+    this.groundSpot(0, 0, 0.12);
+    this.drawFlags(-1);
+  }
+
+  // A soft elliptical patch on the grass (rx along the pitch, ry across it).
+  groundBlob(x, y, rx, ry, col) {
+    const ctx = this.ctx;
+    const c = this.P(x, y, 0);
+    if (c.x < -rx * c.s * 1.2 || c.x > this.W + rx * c.s * 1.2) return;
+    const r = rx * c.s, ryPx = Math.abs(this.P(x, y + ry, 0).y - c.y);
+    ctx.save();
+    ctx.translate(c.x, c.y); ctx.scale(1, Math.max(0.02, ryPx / r));
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+    g.addColorStop(0, col); g.addColorStop(1, col.replace(/[\d.]+\)$/, '0)'));
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  // A painted line of world width 0.12 m along a polyline on the ground (mitred corners, square
+  // ends), never thinner than about a pixel on screen so far lines don't shimmer away.
+  groundLine(pts, closed = false) {
+    const ctx = this.ctx;
+    const nPts = pts.length;
+    const L = [], R = [];
+    const nrm = (a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1; return [-dy / l, dx / l, dx / l, dy / l]; };
+    for (let i = 0; i < nPts; i++) {
+      const prev = closed ? pts[(i - 1 + nPts) % nPts] : pts[i - 1];
+      const next = closed ? pts[(i + 1) % nPts] : pts[i + 1];
+      let ox, oy, tx = 0, ty = 0;
+      if (prev && next) {
+        const a = nrm(prev, pts[i]), b = nrm(pts[i], next);
+        let mx = a[0] + b[0], my = a[1] + b[1];
+        const ml = Math.hypot(mx, my) || 1; mx /= ml; my /= ml;
+        const d = Math.max(0.35, mx * a[0] + my * a[1]);
+        ox = mx / d; oy = my / d;
+      } else {
+        const a = prev ? nrm(prev, pts[i]) : nrm(pts[i], next);
+        ox = a[0]; oy = a[1];
+        const sgn = prev ? 1 : -1; tx = a[2] * sgn; ty = a[3] * sgn; // square cap
+      }
+      const [x, y] = pts[i];
+      const c = this.P(x, y, 0), q = this.P(x + ox * 0.06, y + oy * 0.06, 0);
+      const px = Math.hypot(q.x - c.x, q.y - c.y);
+      const w = 0.06 * Math.max(1, 0.55 / Math.max(px, 1e-3));
+      const ex = x + tx * 0.06, ey = y + ty * 0.06;
+      L.push(this.P(ex + ox * w, ey + oy * w, 0)); R.push(this.P(ex - ox * w, ey - oy * w, 0));
+    }
+    ctx.beginPath();
+    if (closed) {
+      L.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath();
+      R.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath();
+      ctx.fill('evenodd');
+    } else {
+      L.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+      for (let i = R.length - 1; i >= 0; i--) ctx.lineTo(R[i].x, R[i].y);
+      ctx.closePath(); ctx.fill();
+    }
+  }
+
+  groundSpot(x, y, r) {
+    const ctx = this.ctx;
+    const c = this.P(x, y, 0), e = this.P(x, y + r, 0);
+    ctx.beginPath();
+    ctx.ellipse(c.x, c.y, Math.max(1.4, r * c.s), Math.max(0.9, Math.abs(e.y - c.y)), 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Corner flags: far ones go down with the pitch, near ones over the players.
+  drawFlags(sy) {
+    const ctx = this.ctx;
+    for (const sd of [-1, 1]) {
+      const x = sd * HL, y = sy * HW;
+      const b = this.P(x, y, 0);
+      if (b.x < -40 || b.x > this.W + 40) continue;
+      const t = this.P(x, y, 1.5);
+      ctx.strokeStyle = 'rgba(0,0,0,0.18)'; ctx.lineWidth = Math.max(1, b.s * 0.05);
+      ctx.beginPath(); ctx.moveTo(b.x, b.y); const sh = this.P(x + 1.1, y + 0.6, 0); ctx.lineTo(sh.x, sh.y); ctx.stroke();
+      ctx.strokeStyle = '#f1f5f9'; ctx.lineWidth = Math.max(1, b.s * 0.045);
+      ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(t.x, t.y); ctx.stroke();
+      const wave = Math.sin((this.time || 0) * 3 + sd * 2 + sy) * 0.06;
+      const f1 = this.P(x - sd * 0.5, y, 1.42 + wave), f2 = this.P(x, y, 1.18);
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath(); ctx.moveTo(t.x, t.y); ctx.lineTo(f1.x, f1.y); ctx.lineTo(f2.x, f2.y); ctx.closePath(); ctx.fill();
+    }
   }
 
   // Back half (net) is drawn before players, the frame after them.
@@ -258,11 +365,7 @@ export class Renderer {
     for (const it of items) {
       if (it.ball) continue;
       const p = s.players[it.i];
-      const b = this.P(p.x, p.y, 0);
-      ctx.fillStyle = 'rgba(0,0,0,0.28)';
-      ctx.beginPath();
-      ctx.ellipse(b.x + b.s * 0.12, b.y, b.s * 0.42, b.s * 0.15, 0, 0, Math.PI * 2);
-      ctx.fill();
+      this.playerShadow(p.x, p.y, p.anim === ANIM.DOWN || p.anim === ANIM.SLIDE || p.anim === ANIM.DIVE ? 0.45 : 1);
     }
     const bs = this.P(s.ball.x, s.ball.y, 0);
     ctx.fillStyle = `rgba(0,0,0,${0.35 - Math.min(0.2, s.ball.z * 0.04)})`;
@@ -272,6 +375,7 @@ export class Renderer {
       if (it.ball) this.drawBall(s);
       else this.drawPlayer(s, it.i);
     }
+    this.drawFlags(1);
     // Cursor markers on top of everything.
     for (let t = 0; t < 2; t++) {
       const showSeat = ui.humans[t];
@@ -280,6 +384,28 @@ export class Renderer {
       if (id == null || id < 0) continue;
       this.drawCursor(s, id, t, ui);
     }
+  }
+
+  // Four faint shadows, one from each floodlight pylon, plus a darker contact patch under the feet.
+  playerShadow(x, y, h) {
+    const ctx = this.ctx;
+    const c = this.P(x, y, 0);
+    if (c.x < -120 || c.x > this.W + 120) return;
+    ctx.fillStyle = 'rgba(0,0,0,0.075)';
+    for (const [lx, ly] of LIGHTS) {
+      let dx = x - lx, dy = y - ly;
+      const d = Math.hypot(dx, dy) || 1;
+      dx /= d; dy /= d;
+      const len = clamp((1.8 * h * d) / 50, 0.5, 2.8), nx = -dy, ny = dx;
+      const pts = [[0, 0.15], [len * 0.55, 0.2], [len, 0.11], [len, -0.11], [len * 0.55, -0.2], [0, -0.15]]
+        .map(([a, b]) => this.P(x + dx * a + nx * b, y + dy * a + ny * b, 0));
+      ctx.beginPath();
+      pts.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)));
+      ctx.closePath(); ctx.fill();
+    }
+    const e = this.P(x, y + 0.16, 0);
+    ctx.fillStyle = 'rgba(0,0,0,0.2)';
+    ctx.beginPath(); ctx.ellipse(c.x, c.y, c.s * 0.3, Math.max(1, e.y - c.y), 0, 0, Math.PI * 2); ctx.fill();
   }
 
   drawPlayer(s, i) {
@@ -292,118 +418,96 @@ export class Renderer {
     const isGK = meta.pos === 'GK';
     const kit = isGK ? { shirt: T.gkColor, sleeve: T.gkColor, shorts: '#111827', socks: T.gkColor, pattern: 'plain', trim: '#ffffff' } : T.kit;
     const base = this.P(p.x, p.y, 0);
-    const sc = base.s;
-    if (base.x < -60 || base.x > this.W + 60) return;
-    let lift = 0, rot = 0;
-    if (p.anim === ANIM.JUMP) lift = p.ex / 100;
-    if (p.anim === ANIM.CELEB) lift = Math.abs(Math.sin(performance.now() / 160)) * 0.25;
-    const fx = Math.cos(p.face), fy = Math.sin(p.face);
-    const dirX = fx >= 0 ? 1 : -1;
-    const prof = Math.abs(fx);
-    if (p.anim === ANIM.SLIDE) rot = dirX * 1.15;
-    if (p.anim === ANIM.DOWN) rot = dirX * 1.45;
-    if (p.anim === ANIM.DIVE) { rot = (p.ex >= 0 ? 1 : -1) * 1.35 * (fy > 0 ? -1 : 1) * dirX; lift = Math.abs(p.ex) / 100; }
-    if (p.anim === ANIM.TACKLE) rot = dirX * 0.35;
-
-    ctx.save();
-    ctx.translate(base.x, base.y - lift * sc * 0.9);
-    if (rot) { ctx.translate(0, -sc * 0.25); ctx.rotate(rot); ctx.translate(0, sc * 0.25); }
-    const u = sc; // px per metre
+    if (base.x < -80 || base.x > this.W + 80) return;
+    const u = base.s; // pixels per metre at this depth
     const skin = SKIN[(idx * 7 + team * 3) % SKIN.length];
     const hair = HAIR[(idx * 5 + team) % HAIR.length];
+    const cf = Math.cos(p.face), sf = Math.sin(p.face);
+    const ownerTeam = s.owner >= 0 ? (s.owner < 11 ? 0 : 1) : -1;
+    const ready = isGK && ownerTeam !== team && Math.hypot(s.ball.x - p.x, s.ball.y - p.y) < 28;
+    const P = pose(p, { gk: isGK, ready, time: this.time, diveSide: (p.ex < 0 ? -1 : 1) * (cf >= 0 ? 1 : -1) });
 
-    // Leg swing
-    const run = p.anim === ANIM.RUN;
-    const speed = run ? p.ex / 10 : 0;
-    const amp = run ? Math.min(1, speed / 7.5) : 0;
-    const ph = p.ph * Math.PI * 2;
-    const swing = Math.sin(ph) * amp * 0.42;
-    const lift1 = Math.max(0, Math.cos(ph)) * amp * 0.18, lift2 = Math.max(0, -Math.cos(ph)) * amp * 0.18;
-    const hipZ = 0.92;
-    const legW = Math.max(2, u * 0.13);
-    const torsoW = (0.42 - 0.13 * prof) * u;
-    const hipSep = (0.1 - 0.05 * prof) * u;
-
-    const leg = (side, sw, lf, kick) => {
-      const hx = side * hipSep;
-      let footX = hx + sw * u * prof * dirX;
-      let footZ = lf;
-      if (kick) { footX = hx + dirX * u * (0.55 * prof + 0.1); footZ = 0.35; }
-      const kneeX = (hx + footX) / 2 + dirX * u * 0.05 * prof;
-      const kneeZ = (hipZ + footZ) / 2 + 0.02;
-      ctx.strokeStyle = kit.shorts; ctx.lineWidth = legW * 1.15;
-      ctx.beginPath(); ctx.moveTo(hx, -hipZ * u); ctx.lineTo(kneeX, -kneeZ * u); ctx.stroke();
-      ctx.strokeStyle = skin; ctx.lineWidth = legW;
-      ctx.beginPath(); ctx.moveTo(kneeX, -kneeZ * u); ctx.lineTo(kneeX + (footX - kneeX) * 0.35, -(kneeZ + (footZ - kneeZ) * 0.35) * u); ctx.stroke();
-      ctx.strokeStyle = kit.socks; ctx.lineWidth = legW;
-      ctx.beginPath(); ctx.moveTo(kneeX + (footX - kneeX) * 0.3, -(kneeZ + (footZ - kneeZ) * 0.3) * u); ctx.lineTo(footX, -(footZ + 0.05) * u); ctx.stroke();
-      ctx.fillStyle = '#0b0b0b';
-      ctx.beginPath(); ctx.ellipse(footX + dirX * u * 0.06 * prof, -(footZ + 0.03) * u, Math.max(1.5, u * (0.06 + 0.06 * prof)), Math.max(1, u * 0.045), 0, 0, Math.PI * 2); ctx.fill();
+    // Player frame (f forward, s left, z up) to screen.
+    const W = (j) => this.P(p.x + cf * j[0] - sf * j[1], p.y + sf * j[0] + cf * j[1], j[2]);
+    const legs = [0, 1].map((k) => ik(P.hip[k], P.feet[k], BONES.thigh, BONES.shin, P.kneeBend));
+    const arms = [0, 1].map((k) => ik(P.sh[k], P.hands[k], BONES.upper, BONES.fore,
+      [P.elbowBend[0], P.elbowBend[1] + (k ? -0.35 : 0.35), P.elbowBend[2]]));
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    const seg = (a, b, w, col) => {
+      const A = W(a), B = W(b);
+      ctx.strokeStyle = col; ctx.lineWidth = Math.max(1, w * u);
+      ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.stroke();
     };
-    const kicking = p.anim === ANIM.KICK || p.anim === ANIM.TACKLE || p.anim === ANIM.SLIDE;
-    // Far leg first.
-    leg(-1, -swing, lift2, false);
-    leg(1, swing, lift1, kicking);
+    const dot = (j, r, col) => { const A = W(j); ctx.fillStyle = col; ctx.beginPath(); ctx.arc(A.x, A.y, Math.max(1, r * u), 0, Math.PI * 2); ctx.fill(); };
 
-    // Shorts
-    ctx.fillStyle = kit.shorts;
-    roundRect(ctx, -torsoW * 0.48, -(hipZ + 0.08) * u, torsoW * 0.96, 0.24 * u, u * 0.04);
-    ctx.fill();
-
-    // Arms (back arm, then torso, then front arm)
-    const armSwing = run ? -swing * 0.9 : 0;
-    const armsUp = p.anim === ANIM.THROW || p.anim === ANIM.CELEB;
-    const holding = p.anim === ANIM.HOLD;
-    const arm = (side, sw) => {
-      const sx = side * torsoW * 0.46, sz = 1.42;
-      let hx = sx + sw * u * prof * dirX * 0.8, hz = 0.95;
-      if (armsUp) { hx = sx * 0.7; hz = 1.95; }
-      if (holding) { hx = dirX * u * 0.25 * prof + side * u * 0.08; hz = 1.12; }
-      if (p.anim === ANIM.DIVE || p.anim === ANIM.SLIDE || p.anim === ANIM.DOWN) { hx = sx; hz = 1.9; }
-      const ex = (sx + hx) / 2, ez = (sz + hz) / 2;
-      ctx.strokeStyle = kit.sleeve; ctx.lineWidth = Math.max(2, u * 0.11);
-      ctx.beginPath(); ctx.moveTo(sx, -sz * u); ctx.lineTo(ex, -ez * u); ctx.stroke();
-      ctx.strokeStyle = skin; ctx.lineWidth = Math.max(1.6, u * 0.09);
-      ctx.beginPath(); ctx.moveTo(ex, -ez * u); ctx.lineTo(hx, -hz * u); ctx.stroke();
-      if (isGK) { ctx.fillStyle = '#f8fafc'; ctx.beginPath(); ctx.arc(hx, -hz * u, Math.max(1.5, u * 0.06), 0, Math.PI * 2); ctx.fill(); }
+    const leg = (k) => {
+      const hip = P.hip[k], [knee, ankle] = legs[k];
+      const m = mix(hip, knee, 0.5);
+      seg(hip, m, 0.19, kit.shorts);
+      seg(m, knee, 0.14, skin);
+      seg(knee, mix(knee, ankle, 0.2), 0.12, skin);
+      seg(mix(knee, ankle, 0.16), ankle, 0.115, kit.socks);
+      const fp = P.heel ? P.heel[k] : 0; // foot pointing down as the heel comes up
+      const toe = P.pitch ? [ankle[0] + 0.05, ankle[1], ankle[2] + 0.16]
+        : [ankle[0] + 0.2 * (1 - 0.45 * fp), ankle[1], ankle[2] - 0.03 - 0.12 * fp];
+      seg(ankle, toe, 0.095, '#0b0b0b');
     };
-    arm(-1, -armSwing);
+    const arm = (k) => {
+      const sh = P.sh[k], [elbow, hand] = arms[k];
+      const cut = mix(sh, elbow, isGK ? 1 : 0.55);
+      seg(sh, cut, 0.13, kit.sleeve);
+      if (!isGK) seg(cut, elbow, 0.1, skin);
+      seg(elbow, hand, 0.088, isGK ? kit.sleeve : skin);
+      dot(hand, isGK ? 0.07 : 0.05, isGK ? '#e5e7eb' : skin);
+    };
 
-    // Torso with kit pattern
-    const ty0 = -1.5 * u, th = 0.6 * u;
-    ctx.save();
-    roundRect(ctx, -torsoW / 2, ty0, torsoW, th, u * 0.07);
-    ctx.fillStyle = kit.shirt; ctx.fill();
-    ctx.clip();
-    ctx.fillStyle = kit.sleeve;
-    if (kit.pattern === 'stripes') {
-      const n = 5;
-      for (let k = 0; k < n; k += 2) ctx.fillRect(-torsoW / 2 + (k + 0.5) * torsoW / n, ty0, torsoW / n, th);
-    } else if (kit.pattern === 'hoops') {
-      for (let k = 0; k < 4; k += 2) ctx.fillRect(-torsoW / 2, ty0 + k * th / 4, torsoW, th / 4);
-    } else if (kit.pattern === 'band') {
-      ctx.fillRect(-torsoW * 0.16, ty0, torsoW * 0.32, th);
+    // Torso and shorts: outlines of the shoulder/hip box thickened along the chest normal, so the
+    // body keeps its depth side-on.
+    const shM = mix(P.sh[0], P.sh[1], 0.5), hipM = mix(P.hip[0], P.hip[1], 0.5);
+    const n = norm(cross(sub(P.sh[0], P.sh[1]), sub(shM, hipM)));
+    const wide = (j, c, k) => add(c, scale(sub(j, c), k));
+    const hipW = [wide(P.hip[0], hipM, 1.45), wide(P.hip[1], hipM, 1.45)];
+    const shW = [wide(P.sh[0], shM, 1.1), wide(P.sh[1], shM, 1.1)];
+    const hull = (pts) => convexHull(pts.map(W));
+    const thick = (j, t) => [add(j, scale(n, t)), add(j, scale(n, -t))];
+    const far = cf > 0 ? 1 : 0, near = 1 - far; // index 0 is his left side
+
+    arm(far);
+    leg(far);
+    leg(near);
+    const shortsPts = [...thick(hipW[0], 0.1), ...thick(hipW[1], 0.1),
+      ...thick(mix(P.hip[0], legs[0][0], 0.3), 0.08), ...thick(mix(P.hip[1], legs[1][0], 0.3), 0.08)];
+    fillPath(ctx, hull(shortsPts), kit.shorts);
+    const torso = hull([...thick(shW[0], 0.11), ...thick(shW[1], 0.11), ...thick(hipW[0], 0.09), ...thick(hipW[1], 0.09)]);
+    fillPath(ctx, torso, kit.shirt);
+    if (kit.pattern && kit.pattern !== 'plain') {
+      const t0 = W(shW[0]), t1 = W(shW[1]), b0 = W(hipW[0]), b1 = W(hipW[1]);
+      const at = (fa, fv) => { // fa across (0 left .. 1 right), fv down (0 shoulders .. 1 hips)
+        const tx = t0.x + (t1.x - t0.x) * fa, ty = t0.y + (t1.y - t0.y) * fa;
+        const bx = b0.x + (b1.x - b0.x) * fa, by = b0.y + (b1.y - b0.y) * fa;
+        return { x: tx + (bx - tx) * fv, y: ty + (by - ty) * fv };
+      };
+      const bands = kit.pattern === 'stripes' ? [[0.1, 0.3], [0.5, 0.7], [0.9, 1.1]].map(([a0, a1]) => [at(a0, 0), at(a1, 0), at(a1, 1), at(a0, 1)])
+        : kit.pattern === 'hoops' ? [[0, 0.25], [0.5, 0.75]].map(([v0, v1]) => [at(-0.2, v0), at(1.2, v0), at(1.2, v1), at(-0.2, v1)])
+          : kit.pattern === 'band' ? [[at(0.34, 0), at(0.66, 0), at(0.66, 1), at(0.34, 1)]] : [];
+      ctx.save();
+      tracePath(ctx, torso); ctx.clip();
+      for (const b of bands) fillPath(ctx, b, kit.sleeve);
+      ctx.restore();
     }
-    if (fy < -0.35 && u > 13) {
+    if (sf < -0.3 && u > 12 && !P.pitch) { // back to the camera: shirt number
+      const c = W(mix(shM, hipM, 0.42));
       ctx.fillStyle = kit.trim;
-      ctx.font = `800 ${Math.round(u * 0.32)}px system-ui, sans-serif`;
+      ctx.font = `800 ${Math.round(u * 0.3)}px system-ui, sans-serif`;
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(String(meta.num), 0, ty0 + th * 0.45);
+      ctx.fillText(String(meta.num), c.x, c.y);
     }
-    ctx.restore();
-    arm(1, armSwing);
-
-    // Head
-    const hr = Math.max(2.2, u * 0.125);
-    const hz = 1.68;
-    ctx.fillStyle = skin;
-    ctx.beginPath(); ctx.arc(dirX * prof * u * 0.02, -hz * u, hr, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = hair;
-    ctx.beginPath();
-    if (fy < -0.3) ctx.arc(0, -hz * u, hr, 0, Math.PI * 2);
-    else ctx.arc(-dirX * prof * hr * 0.25, -hz * u - hr * 0.25, hr * 0.92, Math.PI, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    arm(near);
+    seg(shM, P.neck, 0.1, skin);
+    // Head: hair toward the back, face toward the front, ordered by which way he's looking.
+    const hd = P.head;
+    const back = [hd[0] - 0.035, hd[1], hd[2] + 0.025], front = [hd[0] + 0.03, hd[1], hd[2] - 0.012];
+    if (sf < -0.25) { dot(hd, 0.118, skin); dot(back, 0.115, hair); } else { dot(back, 0.115, hair); dot(front, 0.104, skin); }
   }
 
   drawCursor(s, id, t, ui) {
@@ -611,3 +715,27 @@ function makeCrowdPattern(ctx) {
   }
   return ctx.createPattern(c, 'repeat');
 }
+
+// --- Small vector and path helpers for the player figure ---------------------------------------
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const scale = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
+const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+function norm(a) { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; }
+
+function convexHull(pts) {
+  const p = pts.slice().sort((a, b) => a.x - b.x || a.y - b.y);
+  if (p.length < 3) return p;
+  const cr = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lo = [], hi = [];
+  for (const q of p) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+  for (let i = p.length - 1; i >= 0; i--) { const q = p[i]; while (hi.length >= 2 && cr(hi[hi.length - 2], hi[hi.length - 1], q) <= 0) hi.pop(); hi.push(q); }
+  return lo.slice(0, -1).concat(hi.slice(0, -1));
+}
+function tracePath(ctx, pts) {
+  ctx.beginPath();
+  pts.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)));
+  ctx.closePath();
+}
+function fillPath(ctx, pts, col) { tracePath(ctx, pts); ctx.fillStyle = col; ctx.fill(); }

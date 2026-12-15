@@ -156,9 +156,24 @@ export function shapeTarget(m, p) {
 
 // --- Off-ball behaviour ----------------------------------------------------------------------
 
+// Meet a pass: get to the point on its path chosen by Match.updateReceiver just before the ball
+// does, then settle and face it. No faster than needed, so he arrives balanced.
+export function receive(m, p) {
+  const pt = m.recv.pt;
+  const dx = pt.x - p.x, dy = pt.y - p.y;
+  const d = Math.hypot(dx, dy);
+  if (d < 0.3) { p.dvx = 0; p.dvy = 0; p.sprint = false; return; }
+  const need = d / Math.max(0.2, pt.t - 0.1);
+  const sp = m.recv.sprint ? sprintSpeed(p) * (d > 1.5 ? 1 : 0.6)
+    : Math.min(sprintSpeed(p), Math.max(need, Math.min(jogSpeed(p) * 0.7, d * 2.2)));
+  p.dvx = (dx / d) * sp; p.dvy = (dy / d) * sp;
+  p.sprint = sp > jogSpeed(p);
+}
+
 export function offBall(m, p) {
   const b = m.ball;
   const T = m.teams[p.team];
+  if (b.owner < 0 && m.recv && m.recv.id === p.id && m.recv.pt) { receive(m, p); return; }
   if (b.owner < 0) {
     if (p.runTo && p.runTo.t > 0 && b.receiver === p.id && m.chaser[p.team] !== p.id) {
       seek(p, p.runTo.x, p.runTo.y, { sprint: true, arrive: false });
@@ -424,7 +439,7 @@ function shotIncoming(m, T) {
   const b = m.ball;
   if (b.owner >= 0) return null;
   const toward = -T.dir;
-  if (b.vx * toward < 6 || Math.hypot(b.vx, b.vy) < 9) return null;
+  if (b.vx * toward < 4 || Math.hypot(b.vx, b.vy) < 6) return null;
   const goalLine = HL - 0.15;
   for (const s of m.ballPath) {
     if (s.x * toward >= goalLine) {
@@ -468,7 +483,7 @@ function planSave(m, gk, T, cross) {
       : margin > -0.3 ? 0.08 : 0;
     success = m.rand() < pSave;
   }
-  const catchIt = success && speed < 15 + g * 0.1 && Math.abs(dy) < 1.6 && dz < 2.0 && m.rand() < 0.45 + g * 0.004;
+  const catchIt = success && speed < 15 + g * 0.1 && Math.abs(dy) < 1.6 && dz < 2.0 && m.rand() < 0.5 + g * 0.004;
   gk.savePlan = { t: pt.t, x: pt.x, y: pt.y, z: pt.z, success, catch: catchIt, seq: m.touchSeq };
   const lat = aimAt - gk.y;
   if (Math.abs(lat) > 0.9 || dz > 1.9) {
@@ -507,9 +522,11 @@ export function resolveSave(m, gk) {
     const over = plan.z > 1.6;
     m.releaseBall(gk, b.vx * 0.35, over ? b.vy * 0.3 : side * (4 + m.rand() * 3), over ? 4 + m.rand() * 2 : 0.5 + m.rand());
   } else {
-    const vx = T.dir * (2 + m.rand() * 4) + (-b.vx * 0.15);
-    const vy = side * (3 + m.rand() * 5) + b.vy * 0.2;
-    m.releaseBall(gk, vx * (s > 20 ? 1.2 : 1), vy, 1.5 + m.rand() * 3);
+    // Palmed away toward the side he dived, out of the danger area where he can.
+    const away = clamp((gk.a.gk - 60) / 35, 0, 1);
+    const vx = T.dir * (1.5 + m.rand() * 3);
+    const vy = side * (5 + m.rand() * 4 + away * 3) + b.vy * 0.15;
+    m.releaseBall(gk, vx * (s > 20 ? 1.2 : 1), vy, 1 + m.rand() * 2.5);
   }
   gk.kickCd = 0.5;
   m.emit('save');
@@ -534,24 +551,64 @@ export function keeper(m, gk) {
     if (shot) { planSave(m, gk, T, shot); return; }
   }
   if (m.phase !== PHASE.PLAY) { positionKeeper(m, gk, T, gx); return; }
-  if (b.owner < 0 && m.chaser[T.index] === gk.id && m.chasePt[T.index]) {
-    const pt = m.chasePt[T.index];
-    seek(gk, pt.x, pt.y, { sprint: true, arrive: false });
-    return;
+  if (b.owner < 0) {
+    if (m.chaser[T.index] === gk.id && m.chasePt[T.index]) {
+      const pt = m.chasePt[T.index];
+      seek(gk, pt.x, pt.y, { sprint: true, arrive: false });
+      return;
+    }
+    const sw = sweepPoint(m, gk, T, gx);
+    if (sw) { seek(gk, sw.x, sw.y, { sprint: true, arrive: false }); return; }
   }
   if (b.owner >= 0 && !b.hands) {
     const c = m.players[b.owner];
     if (c.team !== gk.team) {
       const dGoal = Math.hypot(c.x - gx, c.y);
-      const rush = (T.gkRush && m.isHuman(T.index)) || (dGoal < 16 && Math.abs(c.y) < 13 && clearRun(m, T, c, gx));
-      if (rush) {
+      const dGk = Math.hypot(b.x - gk.x, b.y - gk.y);
+      const through = dGoal < 30 && Math.abs(c.y) < 22 && clearRun(m, T, c, gx);
+      // Charge and go to ground: when told to (△), when he's close, or when the striker's touch
+      // runs away from him.
+      const charge = (T.gkRush && m.isHuman(T.index))
+        || (through && (dGk < 3 || dGoal < 9 || (c.touchExt > 0.3 && dGk < 6)));
+      if (charge) {
         const d = seek(gk, b.x, b.y, { sprint: true, arrive: false });
-        if (d < 1.5 && m.rand() < 3 * DT) act.tryTackle(m, gk, c);
+        if (d < 1.6 && m.rand() < 5 * DT) act.tryTackle(m, gk, c);
         return;
       }
+      if (through) { narrowAngle(gk, b, gx, dGoal); return; }
     }
   }
   positionKeeper(m, gk, T, gx);
+}
+
+// Striker through on goal: come off the line along the ball-goal line to cut down the angle,
+// further out the closer he gets, without committing too early.
+function narrowAngle(gk, b, gx, dGoal) {
+  const vx = b.x - gx, vy = b.y;
+  const dl = Math.hypot(vx, vy) || 1;
+  const r = clamp(Math.min(1.5 + (30 - dGoal) * 0.3, dl - 3.5), 1.2, 6.5);
+  seek(gk, gx + (vx / dl) * r, (vy / dl) * r, { sprint: true });
+}
+
+// A loose ball running toward his goal that he can reach well before any opponent, and before
+// his own defenders: come off his line for it (outside the box he plays it with his feet).
+function sweepPoint(m, gk, T, gx) {
+  const O = m.teams[1 - T.index];
+  const sp = sprintSpeed(gk) * 0.95;
+  for (const s of m.ballPath) {
+    if (Math.hypot(s.x - gx, s.y) > 26) continue;
+    if (s.z > (inOwnBox(T, s.x, s.y) ? 2.4 : 1.0)) continue;
+    const tk = Math.max(0, Math.hypot(s.x - gk.x, s.y - gk.y) - 0.7) / sp;
+    if (tk > s.t) continue;
+    let to = Infinity;
+    for (const id of O.players) {
+      const o = m.players[id];
+      to = Math.min(to, Math.max(0, Math.hypot(s.x - o.x, s.y - o.y) - 0.7) / (sprintSpeed(o) * 0.95));
+    }
+    const mate = m.chaser[T.index] >= 0 && m.chaser[T.index] !== gk.id ? m.chaseT[T.index] : Infinity;
+    if (Math.max(tk, s.t) + 0.35 < Math.max(to, s.t) && mate > s.t + 0.25) return s;
+  }
+  return null;
 }
 
 function clearRun(m, T, c, gx) {
@@ -578,7 +635,7 @@ export function keeperHold(m, gk) {
   gk.holdT += DT;
   const T = m.teams[gk.team];
   gk.face = Math.atan2(0, T.dir);
-  if (m.isHuman(gk.team) && gk.holdT < 6) return;
+  if (m.isHuman(gk.team) && gk.holdT < 2.5) return;
   if (gk.holdT < 1.4 || gk.pending) return;
   // Throw to an open defender, otherwise kick long.
   let best = null, bs = -Infinity;

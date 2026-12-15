@@ -116,10 +116,11 @@ export class InputController {
     return { mx: Math.round(mx * 100) / 100, my: Math.round(my * 100) / 100, held: heldMask, ev };
   }
 
-  // The gauge currently charging (most recently pressed kick button), for the HUD.
+  // The gauge currently charging (most recently pressed kick button), for the HUD. The short
+  // pass (✕) has no gauge: its target and pace come from the stick and the distance.
   gauge(now = performance.now()) {
     let best = -1, at = -1;
-    for (const b of [BTN.PASS, BTN.LOB, BTN.SHOOT, BTN.THROUGH]) {
+    for (const b of [BTN.LOB, BTN.SHOOT, BTN.THROUGH]) {
       if (this.held[b] && this.downAt[b] > at) { at = this.downAt[b]; best = b; }
     }
     if (best < 0) return null;
@@ -135,7 +136,7 @@ export function controlsHelp(layoutId) {
   const mv = layoutId === 'arrows' ? 'Arrow keys' : 'W A S D';
   return [
     ['Move', mv, 'Left stick'],
-    ['Short pass  ·  Pressure', k(BTN.PASS), '✕'],
+    ['Short pass (tap)  ·  Pressure', k(BTN.PASS), '✕'],
     ['Lofted pass / Cross  ·  Slide tackle', k(BTN.LOB), '○'],
     ['Shoot (hold for power)  ·  Teammate pressure', k(BTN.SHOOT), '□'],
     ['Through ball  ·  Keeper rush', k(BTN.THROUGH), '△'],

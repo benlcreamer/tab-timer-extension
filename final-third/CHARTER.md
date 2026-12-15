@@ -2,7 +2,7 @@
 
 ## 1. Purpose
 
-A browser football game that plays like the PlayStation-era *Pro Evolution Soccer* games: assisted gauge passing, through balls, charged shots, context-sensitive buttons that change meaning between attack and defence, and a side-on broadcast camera. Two people can play each other by one sending the other a link. Nothing needs installing.
+A browser football game that plays like the PlayStation-era *Pro Evolution Soccer* games: assisted tap passing, gauge through balls and lobs, charged shots, context-sensitive buttons that change meaning between attack and defence, and a side-on broadcast camera. Two people can play each other by one sending the other a link. Nothing needs installing.
 
 ## 2. What "plays like PES" means here
 
@@ -12,12 +12,17 @@ The target is the **feel of the controls and the shape of the match**, not a cop
 |---|---|---|
 | Button scheme (✕ pass, ○ lob/cross, □ shoot, △ through, L1 switch, R1 sprint) | **Matched** | Same roles, keyboard and gamepad |
 | Defending on the same buttons (✕ press, □ teammate pressure, ○ slide, △ keeper rush) | **Matched** | |
-| Power gauge on pass/shot/through/lob | **Matched** | Gauge sets distance or height; direction picks the target |
-| Assisted pass targeting | **Approximated** | Direction cone + gauge-matched distance; not PES's exact assist curves |
+| Short pass is a tap with no gauge; gauge on shot, through ball and lob | **Matched** | Pass pace is set from the distance; the gauge sets distance or height for the others |
+| Assisted pass targeting | **Approximated** | Direction cone, nearer mates preferred; not PES's exact assist curves |
+| Receiver locked onto the pass | **Matched** | The intended receiver moves to meet the ball (sprints onto through balls); your stick can nudge his run but not drag him off it |
+| Automatic goalkeeper | **Matched** | Positions, narrows the angle, comes for through balls, sweeps, saves and parries, distributes; △ still sends him out |
+| Cursor follows the defence | **Matched** | Auto-switch to the best-placed defender, forced onto the interceptor or blocker when the opponent passes or shoots; a manual L1 switch holds until the next touch |
 | First-time passes and shots (press before the ball arrives) | **Matched** | Buffered action is fired on the first touch |
 | Crosses by gauge zone (near post / spot / far post) | **Approximated** | |
-| Broadcast camera | **Approximated** | 2D canvas with real perspective projection; billboard players, no 3D models |
-| Player animation, physical contact, shielding | **Absent / basic** | Stick-figure billboards; no motion capture, no shielding |
+| Broadcast camera | **Approximated** | 2D canvas with real perspective projection; no 3D models |
+| Player animation | **Approximated (basic)** | Jointed figures (hips, knees, elbows) posed in 3D and projected through the camera: speed-based gait, arm swing, kick wind-up and follow-through, slides, dives, throw-ins; no motion capture or blending between moves |
+| Pitch | **Approximated** | Mowing stripes to the boards, markings that foreshorten with distance, goalmouth wear, corner flags, four floodlight shadows per player |
+| Physical contact, shielding | **Absent** | |
 | Rules: throw-ins, corners, goal kicks, fouls, free kicks, penalties, offside, halves | **Matched (basic)** | No cards, no advantage, no VAR |
 | CPU opponent (3 levels) | **Approximated** | Shape-based team AI with scored decisions; see §7 for its measured gaps |
 | Tactics, substitutions, formations menu | **Absent** | Formations exist per club but cannot be changed in-game yet |
@@ -38,7 +43,7 @@ The target is the **feel of the controls and the shape of the match**, not a cop
 
 - **Club names** are blends of real towns and clubs (e.g. *Arsenford*, *Liverham*, *Mancaster Athletic*, *Tottenvale*). The **leagues are renamed and reshuffled**: the *Crown League* (20 English-style clubs) and *Continental Select* (8 European-style blends such as *Royal Madrelona*, *Bayerkusen*).
 - **No crests, no real player names, no real kits' exact designs, no real sponsors, no PES/eFootball/Konami names or assets.** Players are generated from fictional name pools. Kits use plain colour patterns that only echo club colours.
-- **The game's name, look, UI and code are original.** Game mechanics such as gauge passing are not protected by copyright, but names, logos, art and trade dress are.
+- **The game's name, look, UI and code are original.** Game mechanics such as context-sensitive buttons or gauge shooting are not protected by copyright, but names, logos, art and trade dress are.
 - **Residual risk (not legal advice):** names that are clearly recognisable blends of club trademarks still carry some trademark or passing-off risk, mainly if the game is sold, advertised or uses club colours prominently. The risk for a free, non-commercial hobby project is low but not zero. If it is ever commercialised, the names should be made more distinct and a lawyer consulted.
 
 ## 5. Architecture
@@ -80,13 +85,15 @@ Measured with `npm run simulate` (10 CPU-vs-CPU matches, 6 minutes, Professional
 |---|---|---|---|
 | Simulation never produces invalid state under random input | 0 failures | 0 (fuzz test, 4 seeds) | Met |
 | Same seed + inputs → same match | Identical | Identical | Met |
-| Goals per match | 2–4 | 3.8 | Met (upper end) |
-| Pass completion (CPU) | 75–85% | 63% | **Not met** |
-| Shots on target ratio | 30–45% | 62% | **Not met**: keepers save too much, shooters miss too little |
-| Corners per match | 6–10 | 0.8 | **Not met** |
-| Offsides per match (CPU) | 1–4 | 0 | **Not met**: CPU never plays offside passes, and its runners rarely stray |
+| Goals per match | 2–4 | 4.4 | **Not met** (slightly high; rose from 3.8 when passes started reaching receivers more often) |
+| Pass completion (CPU) | 75–85% | 62% overall; ground passes about 82%, through balls about 50%, lobs about 70% | **Not met** overall; ground passes in range |
+| Shots on target ratio | 30–45% | 62% | **Not met**: shooters still miss too little |
+| Corners per match | 6–10 | 1.8 | **Not met** |
+| Offsides per match (CPU) | 1–4 | 0.1 | **Not met**: CPU rarely plays offside passes, and its runners rarely stray |
+| Control behaviour (pass without gauge, receiver lock, auto-switch, automatic keeper) | Covered by tests | 8 tests in `test/control.test.js`; 7 of them fail on the previous version | Met |
 | Online: two browsers can play, reconnect, third player refused | Works | Works (automated + manual browser test) | Met locally; **not yet tested over the internet** |
 | Runs in a current browser with no console errors | Yes | Yes (headless Chromium, desktop and emulated phones) | Met; real Firefox/Safari and real phones **untested** |
+| Frame cost of the renderer | Under 16 ms | 9 ms at 1280×720 in software-rendered headless Chromium (was 6.6 ms before the new figures and pitch); GPU-accelerated browsers not measured | Met on that test; slower machines untested |
 
 The "Not met" rows are tuning work, not architecture problems. They are the first items in the roadmap.
 
@@ -98,7 +105,7 @@ The "Not met" rows are tuning work, not architecture problems. They are the firs
 4. **Match options**: formation and mentality picker, substitutions, cards and advantage.
 5. **Netcode**: client-side prediction for the controlled player, then full rollback if lag complaints persist.
 6. **Modes**: league table and cup using the fictional leagues; local 2-player on one keyboard/two pads.
-7. **Presentation**: better player sprites, replays, crowd reactions, commentary captions.
+7. **Presentation**: closer camera option, motion blending between poses, replays, crowd reactions, commentary captions.
 
 ## 9. Risks
 

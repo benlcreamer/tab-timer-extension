@@ -1,6 +1,6 @@
 # Final Third
 
-A browser football game with PES-style controls: gauge passing, through balls, charged shots and a broadcast camera. You can play the CPU, or send a friend a link and play them online.
+A browser football game with PES-style controls: tap passing, through balls, charged shots, an automatic keeper and a broadcast camera. You can play the CPU, or send a friend a link and play them online.
 
 All clubs, players and leagues are fictional. See [CHARTER.md](CHARTER.md) for the project's goals, scope, licensing approach, architecture and roadmap.
 
@@ -59,7 +59,7 @@ Your friend has to be able to reach the server:
 
 On a phone or tablet, on-screen controls appear during play: drag anywhere on the left half to move, use ✕ ○ □ △, L1 and R1 on the right, and ❚❚ to pause. Hold the device sideways.
 
-Hold a kick button to fill the gauge: it sets distance for passes and power and height for shots. Pressing before the ball reaches you plays it first time. Crosses go to the near post, the penalty spot or the far post depending on the gauge. Xbox and other standard-mapped pads use the same positions (A = ✕, B = ○, X = □, Y = △).
+Tap ✕ to pass: the stick picks the teammate, the pace is set for you, and the receiver comes to meet the ball. Hold ○, □ or △ to fill the gauge: it sets distance for lobs and through balls, and power and height for shots. Pressing before the ball reaches you plays it first time. Crosses go to the near post, the penalty spot or the far post depending on the gauge. When you defend, control follows the best-placed defender and jumps to whoever can cut out a pass or block a shot; a manual switch (L1) holds until the ball is next played. The keeper is automatic; hold △ to rush him out. Xbox and other standard-mapped pads use the same positions (A = ✕, B = ○, X = □, Y = △).
 
 ## Develop
 
