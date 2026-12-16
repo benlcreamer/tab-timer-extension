@@ -227,11 +227,14 @@ export class Match {
       }
       const mods = kind === 1 && T.mods ? (T.mods[btn] || 0) : 0;
       if (kind === 1 && T.mods) T.mods[btn] = 0;
-      // A button pressed while defending (holding ✕ to press, say) does nothing when it's let go
-      // after you've won the ball: playing it needs a fresh press.
-      if (kind === 0) (T.armed || (T.armed = []))[btn] = !defending;
+      // A button pressed while you haven't got the ball (pressing with ✕, a third man with □, a
+      // challenge for a loose ball the opposition last touched) does nothing when it's let go,
+      // even once you've won it: playing it needs a fresh press. Only a press for a ball your own
+      // side played (a first-time pass, shot or cross) carries over.
+      const ours = owner ? owner.team === t : b.lastTeam === t;
+      if (kind === 0) (T.armed || (T.armed = []))[btn] = ours;
+      if (kind === 1 && T.armed && T.armed[btn] === false) { T.armed[btn] = true; continue; }
       if (owner && owner.id === c.id) {
-        if (kind === 1 && T.armed && T.armed[btn] === false) { T.armed[btn] = true; continue; }
         if (kind === 1) {
           let type = KICK_TYPES[btn];
           if (b.hands && type === 'shoot') type = 'lob';

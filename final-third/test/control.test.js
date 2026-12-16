@@ -1163,3 +1163,53 @@ test('modifiers count only if held when the kick button is pressed, not when it 
   assert.ok(kick(BTN.PASS, BTN.SWITCH, true, false).oneTwo, 'L1 held at press: one-two');
   assert.ok(!kick(BTN.PASS, BTN.SWITCH, false, true).oneTwo, 'L1 pressed only after: plain pass');
 });
+
+test('winning the ball back: the button you won it with needs a fresh press before it plays the ball', () => {
+  const setup = () => {
+    const m = scene([true, false]);
+    const T = m.teams[0], dir = T.dir;
+    const me = m.players[T.players[6]], opp = m.players[m.teams[1].players[7]];
+    me.x = 0; me.y = 0; opp.x = dir * 1.2; opp.y = 0; opp.face = dir > 0 ? Math.PI : 0;
+    give(m, opp); T.cursor = me.id;
+    const mate = m.players[T.players[8]]; mate.x = dir * 15; mate.y = 3;
+    let kicks = []; const kb = m.kickBall.bind(m);
+    m.kickBall = (p, vx, vy, vz, info) => { if (p.team === 0) kicks.push(info.kind); return kb(p, vx, vy, vz, info); };
+    return { m, T, me, opp, kicks: () => kicks };
+  };
+  for (const btn of [BTN.PASS, BTN.SHOOT]) {
+    // Win it outright while the button is held, then let go: nothing is played.
+    let s = setup();
+    s.m.step([{ mx: 0, my: 0, held: 1 << btn, ev: [[btn, 0, 0]] }, N]);
+    s.m.possess(s.me, true);
+    Object.assign(s.opp, { state: 'down', stateT: 5 }); // beaten: he can't win it straight back
+    for (let i = 0; i < 5; i++) s.m.step([{ mx: 0, my: 0, held: 1 << btn, ev: [] }, N]);
+    s.m.step([{ mx: 0, my: 0, held: 0, ev: [[btn, 1, 0.3]] }, N]);
+    for (let i = 0; i < 40; i++) s.m.step([N, N]);
+    assert.equal(s.kicks().length, 0, `${btn}: won it and let go -> nothing played`);
+    // A fresh press does play it.
+    s.m.step([{ mx: 0, my: 0, held: 1 << btn, ev: [[btn, 0, 0]] }, N]);
+    s.m.step([{ mx: 0, my: 0, held: 0, ev: [[btn, 1, 0.3]] }, N]);
+    for (let i = 0; i < 40; i++) s.m.step([N, N]);
+    assert.ok(s.kicks().length >= 1, `${btn}: fresh press plays it`);
+    // Tackle pokes it loose; button let go while it's loose: no first-time kick when he collects it.
+    s = setup();
+    s.m.step([{ mx: 0, my: 0, held: 1 << btn, ev: [[btn, 0, 0]] }, N]);
+    s.m.releaseBall(s.opp, 0, 0, 0); s.opp.kickCd = 1; Object.assign(s.m.ball, { x: s.me.x + 0.9, y: 0, vx: -0.5, vy: 0, lastTeam: 1, lastTouch: s.opp.id });
+    s.m.step([{ mx: 0, my: 0, held: 0, ev: [[btn, 1, 0.3]] }, N]);
+    for (let i = 0; i < 60; i++) s.m.step([N, N]);
+    assert.equal(s.kicks().length, 0, `${btn}: let go while it was loose after a tackle -> nothing played on collecting it`);
+  }
+  // A first-time press for a teammate's pass still works.
+  const m = scene([true, false]);
+  const T = m.teams[0], dir = T.dir, a = m.players[T.players[6]], r = m.players[T.players[8]];
+  a.x = 0; a.y = 0; a.face = Math.atan2(0, dir); r.x = dir * 12; r.y = 0;
+  give(m, a); T.cursor = a.id;
+  act.startKick(m, a, 'pass', 0, dir, 0, { mate: r.id });
+  for (let i = 0; i < 15; i++) m.step([N, N]);
+  let shot = false; const kb = m.kickBall.bind(m);
+  m.kickBall = (p, vx, vy, vz, info) => { if (p.id === r.id) shot = true; return kb(p, vx, vy, vz, info); };
+  m.step([{ mx: dir, my: 0, held: 1 << BTN.SHOOT, ev: [[BTN.SHOOT, 0, 0]] }, N]);
+  m.step([{ mx: dir, my: 0, held: 0, ev: [[BTN.SHOOT, 1, 0.4]] }, N]);
+  for (let i = 0; i < 90 && !shot; i++) m.step([N, N]);
+  assert.ok(shot, 'first-time shot from a teammate\'s pass still fires');
+});
