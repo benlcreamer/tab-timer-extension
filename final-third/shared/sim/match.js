@@ -1,7 +1,7 @@
 // The match simulation. Deterministic given a seed and the same inputs; runs at 60 Hz in the
 // browser (vs CPU) and on the server (online), where it is the single source of truth.
 
-import { DT, PITCH, PHYS, BTN, PHASE, ANIM } from '../constants.js';
+import { DT, PITCH, PHYS, BTN, PHASE, ANIM, STRIKE, STRIKE_DUR } from '../constants.js';
 import { clamp, angDiff, turnToward, mulberry32, segDist } from '../util.js';
 import { getTeam, resolveKits } from '../teams.js';
 import { FORMATIONS, isWide } from './formations.js';
@@ -21,7 +21,7 @@ function makePlayer(id, team, idx, pd, form) {
     home: { fx: form[1], fy: form[2] },
     x: 0, y: 0, vx: 0, vy: 0, face: 0, dvx: 0, dvy: 0, sprint: false,
     stamina: 1, state: 'normal', stateT: 0, kickCd: 0, tackleCd: 0, shieldN: 0, burstT: 0, slowT: 0, jumpT: 0, jumpT0: 0.45, headT: 0,
-    anim: ANIM.IDLE, animT: 0, runPhase: 0, touchPhase: 0, touchExt: 0, sprintT: 0, kickKind: 0,
+    anim: ANIM.IDLE, animT: 0, animDur: 0.3, runPhase: 0, touchPhase: 0, touchExt: 0, sprintT: 0, kickKind: 0, kickFoot: 1, kickVis: -1,
     pending: null, buffer: null, runTo: null, runT: 0, runTarget: null, decT: 0, possT: 0, holdT: 0,
     savePlan: null, smother: null, diveDir: 0, diveH: 0, diveDur: 0, diveEl: 0, slideHit: false, humanCtl: false, dribbleSprint: false, spot: null,
   };
@@ -657,7 +657,9 @@ export class Match {
       pl.t -= DT;
       if (pl.t <= 0) {
         p.pending = null;
+        p.kickVis = pl.vis ?? -1; p.kickFoot = pl.foot ?? p.kickFoot;
         act.executeKick(this, p, pl);
+        p.kickVis = -1;
         if (this.phase !== PHASE.PLAY) return;
       }
     }
@@ -686,8 +688,18 @@ export class Match {
       p.runTarget = { x: clamp(p.x + Tm.dir * 18, -HL + 3, HL - 3), y: p.y * 0.75 };
     } else if (p.oneTwo) p.oneTwo = null;
     if (p.headT > 0) { p.anim = ANIM.JUMP; p.animT = 0; } // a header keeps the jump and nod, not a kick
-    else { p.anim = wasHands && p.role !== 'GK' ? ANIM.THROW : ANIM.KICK; p.animT = 0.3; }
-    p.kickKind = info.kind === 'shot' || info.kind === 'clear' ? 2 : vz > 2 ? 1 : 0; // for the animation
+    else {
+      // Follow-through in the style it was struck (chosen with the wind-up), else from the kick.
+      const vis = p.kickVis >= 0 ? p.kickVis
+        : info.kind === 'touch' || info.kind === 'knock' ? STRIKE.TOUCH
+          : info.kind === 'clear' ? (b.z > 0.45 ? STRIKE.VOLLEY : STRIKE.LACES)
+            : info.kind === 'shot' ? (b.z > 0.45 ? STRIKE.VOLLEY : STRIKE.LACES)
+              : vz > 2 ? STRIKE.LOFT : Math.hypot(vx, vy) > 24 ? STRIKE.DRIVEN : STRIKE.SIDE;
+      if (p.kickVis < 0) p.kickFoot = act.strikeFoot(p, angDiff(Math.atan2(vy, vx), p.face));
+      p.anim = wasHands && p.role !== 'GK' ? ANIM.THROW : ANIM.KICK;
+      p.kickKind = vis;
+      p.animDur = p.animT = p.anim === ANIM.THROW ? 0.3 : STRIKE_DUR[vis];
+    }
     const T = this.teams[p.team];
     if (info.kind === 'pass' || info.kind === 'cross') { T.stats.passes++; this.lastPass = { team: p.team }; } else this.lastPass = null;
     if (info.kind !== 'shot') this.lastShot = null;
@@ -1092,6 +1104,7 @@ export class Match {
     if (!isGK && rel > ctrl * 0.72 && this.rand() < (rel / ctrl - 0.72) * 1.6) {
       if (this.checkOffsideTouch(best)) return;
       b.vx = b.vx * 0.35 + Math.cos(best.face) * 2; b.vy = b.vy * 0.35 + Math.sin(best.face) * 2;
+      this.firstTouchAnim(best, b.z);
       b.vz = 0;
       b.lastTouch = best.id; b.lastTeam = best.team; b.receiver = -1;
       this.touchSeq++;
@@ -1101,7 +1114,18 @@ export class Match {
       this.possTeam = best.team;
       return;
     }
+    // First touch: brought down on the chest, the thigh, or cushioned with the foot.
+    this.firstTouchAnim(best, b.z);
     this.possess(best);
+  }
+
+  firstTouchAnim(p, z) {
+    if (p.role === 'GK' && this.ball.hands) return;
+    const vis = z > 1.0 ? STRIKE.CHEST : z > 0.4 ? STRIKE.THIGH : STRIKE.TOUCH;
+    if (vis === STRIKE.TOUCH && Math.hypot(p.vx, p.vy) > 3) return; // in his stride: the run carries it
+    p.anim = ANIM.KICK; p.kickKind = vis;
+    p.kickFoot = act.strikeFoot(p, angDiff(Math.atan2(this.ball.y - p.y, this.ball.x - p.x), p.face));
+    p.animDur = p.animT = STRIKE_DUR[vis];
   }
 
   // Going up for a header: anyone the ball is about to reach in the air takes off a quarter of a

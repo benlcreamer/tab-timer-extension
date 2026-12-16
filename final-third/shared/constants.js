@@ -31,6 +31,12 @@ export const PHYS = Object.freeze({
 // angle / 2π in [0, 1), or kind 1 for "the way he's facing".
 export const BTN = Object.freeze({ PASS: 0, LOB: 1, SHOOT: 2, THROUGH: 3, SWITCH: 4, SPRINT: 5, KNOCK: 6 });
 export const BTN_COUNT = 7;
+
+// How a ball is struck, for the animation: side-foot, lofted, laces, driven, a touch, a chip, a
+// whipped cross, a volley, and first-touch control on the chest or thigh.
+export const STRIKE = Object.freeze({ SIDE: 0, LOFT: 1, LACES: 2, DRIVEN: 3, TOUCH: 4, CHIP: 5, WHIP: 6, VOLLEY: 7, CHEST: 8, THIGH: 9 });
+// Follow-through length (s) for each.
+export const STRIKE_DUR = Object.freeze([0.26, 0.36, 0.4, 0.32, 0.18, 0.26, 0.36, 0.36, 0.26, 0.22]);
 // Seconds of holding needed to fill the power gauge.
 // Seconds to fill each gauge. ✕'s value is only used for stepping out the pass target by hold length.
 export const CHARGE_FULL = Object.freeze([0.85, 0.7, 0.7, 0.65, 1, 1, 1]);

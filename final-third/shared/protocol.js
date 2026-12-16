@@ -36,12 +36,16 @@ export function encodeSnapshot(m, events = m.events) {
       ex = Math.round(clamp01(1 - q.jumpT / (q.jumpT0 || 0.45)) * 99) + (q.headT > 0 ? 100 : 0);
     }
     else if (anim === ANIM.KICK || anim === ANIM.THROW || anim === ANIM.TACKLE) {
-      // Swing progress 0..1: 0 start of the back-lift, 0.5 contact, 1 end of the follow-through.
-      // Thousands digit: 0 pass, 1 lofted, 2 shot (bigger swing).
+      // Swing progress 0..1: 0 start of the back-lift, 0.5 contact, 1 end of the follow-through
+      // (a tackle: 0 the lunge starting, 1 recovered). Thousands: how it's struck (STRIKE);
+      // ten-thousands: the kicking foot (0 left, 1 right).
       const pl = q.pending;
-      const k = pl ? 0.5 * (1 - (pl.t0 > 0 ? Math.max(0, pl.t) / pl.t0 : 0)) : 0.5 + 0.5 * (1 - Math.max(0, q.animT) / 0.3);
-      const kind = pl ? (pl.type === 'shoot' ? 2 : pl.type === 'pass' ? 0 : 1) : (q.kickKind || 0);
-      ex = kind * 1000 + Math.round(k * 100);
+      const dur = q.animDur || 0.3;
+      const k = anim === ANIM.TACKLE ? 1 - Math.max(0, q.animT) / dur
+        : pl ? 0.5 * (1 - (pl.t0 > 0 ? Math.max(0, pl.t) / pl.t0 : 0)) : 0.5 + 0.5 * (1 - Math.max(0, q.animT) / dur);
+      const kind = pl ? (pl.vis ?? 0) : (q.kickKind || 0);
+      const foot = pl ? (pl.foot ?? 1) : (q.kickFoot ?? 1);
+      ex = foot * 10000 + kind * 1000 + Math.round(clamp01(k) * 100);
     }
     const o = i * PLAYER_FIELDS;
     p[o] = r2(q.x); p[o + 1] = r2(q.y); p[o + 2] = r2(q.face);

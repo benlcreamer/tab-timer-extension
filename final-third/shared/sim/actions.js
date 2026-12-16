@@ -1,7 +1,7 @@
 // On-ball actions: assisted pass targeting, kicks, shots, headers, tackles.
 // Every function takes the Match `m` as first argument and mutates it.
 
-import { PITCH, PHYS, ANIM, BTN, CHARGE_FULL, DT } from '../constants.js';
+import { PITCH, PHYS, ANIM, BTN, CHARGE_FULL, DT, STRIKE } from '../constants.js';
 import { clamp, angDiff, normAng, gauss, segDist } from '../util.js';
 import { groundSpeedFor, groundTimeFor, groundDist, airSpeedFor, airTimeFor, launchVz } from './physics.js';
 
@@ -152,10 +152,19 @@ export function startKick(m, p, type, power, dx, dy, opts = {}) {
   if (plan.type === 'shoot' && !opts.restart) plan.aimY = shotAimY(m.teams[p.team].dir, m.ball.x, m.ball.y, dx, dy, p.face);
   const kickAng = plan.type === 'shoot' ? (plan.aimY != null ? Math.atan2(plan.aimY - m.ball.y, m.teams[p.team].dir * HL - m.ball.x) : angleToGoal(m, p)) : plan.mate >= 0 ? Math.atan2(m.players[plan.mate].y - p.y, m.players[plan.mate].x - p.x) : ang;
   const turn = Math.abs(angDiff(p.face, kickAng)) / Math.PI;
-  const base = { pass: 0.05, through: 0.07, lob: 0.12, cross: 0.12, shoot: 0.14 }[plan.type];
+  // Wind-ups long enough that the back-lift shows before contact.
+  const base = { pass: 0.08, through: 0.09, lob: 0.12, cross: 0.12, shoot: 0.14 }[plan.type];
   plan.t = opts.instant ? 0 : (opts.first ? 0.02 : plan.chip ? 0.12 : base) + turn * 0.22;
   plan.t0 = plan.t;
   plan.kickAng = kickAng;
+  // How it's struck (for the animation) and with which foot.
+  const dMate = plan.mate >= 0 ? Math.hypot(m.players[plan.mate].x - p.x, m.players[plan.mate].y - p.y) : 14;
+  plan.vis = plan.type === 'shoot' ? (m.ball.z > 0.35 ? STRIKE.VOLLEY : plan.power < 0.4 && !opts.restart ? STRIKE.SIDE : STRIKE.LACES)
+    : plan.type === 'cross' ? STRIKE.WHIP
+    : plan.type === 'lob' ? (m.ball.hands && p.role === 'GK' ? STRIKE.VOLLEY : STRIKE.LOFT)
+    : plan.type === 'through' ? (plan.chip ? STRIKE.CHIP : plan.power > 0.5 ? STRIKE.DRIVEN : STRIKE.SIDE)
+    : dMate > 24 ? STRIKE.DRIVEN : STRIKE.SIDE;
+  plan.foot = strikeFoot(p, angDiff(kickAng, p.face));
   p.pending = plan;
   return true;
 }
@@ -669,7 +678,7 @@ export function tryTackle(m, d, c) {
   const dist = Math.hypot(b.x - d.x, b.y - d.y);
   if (dist > reach) return false;
   d.tackleCd = 0.45;
-  d.anim = ANIM.TACKLE; d.animT = 0.3;
+  d.anim = ANIM.TACKLE; d.animDur = d.animT = 0.3;
   const vx = d.x - c.x, vy = d.y - c.y;
   const vl = Math.hypot(vx, vy) || 1;
   const front = (Math.cos(c.face) * vx + Math.sin(c.face) * vy) / vl;
@@ -783,9 +792,16 @@ export function knockOn(m, p, ang) {
   p.kickCd = 0.25;
   p.face = a;
   p.burstT = 0.9;
-  p.animT = 0.15;
   m.emit('touch');
   return true;
+}
+
+// Kicking foot (0 left, 1 right): across his body to the left he opens up the right foot, and
+// vice versa; straight ahead, his stronger foot (about one player in four is left-footed).
+export function strikeFoot(p, rel) {
+  if (rel > 0.35) return 1;
+  if (rel < -0.35) return 0;
+  return (p.idx * 7 + p.team * 3) % 4 === 1 ? 0 : 1;
 }
 
 export function startSlide(m, p, ang) {

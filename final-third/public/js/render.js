@@ -9,6 +9,13 @@ import { pose, ik, BONES } from './figure.js';
 const { HL, HW, GOAL_HW, GOAL_H, NET_D } = PITCH;
 const CAM = { back: 64, height: 30, zoom: 2.05, followY: 0.5 };
 const SKIN = ['#f1c7a5', '#e0ac85', '#c68863', '#8d5a3b', '#5e3b26'];
+const BOOTS = ['#0b0b0b', '#f1f5f9', '#111827', '#1d4ed8', '#ea580c', '#0b0b0b', '#be123c'];
+// Darken (k < 1) or lighten a #rrggbb colour.
+function shade(col, k) {
+  if (k === 1 || typeof col !== 'string' || col[0] !== '#' || col.length !== 7) return col;
+  const c = (i) => Math.max(0, Math.min(255, Math.round(parseInt(col.slice(i, i + 2), 16) * k)));
+  return `rgb(${c(1)},${c(3)},${c(5)})`;
+}
 const HAIR = ['#1f1b16', '#3b2a1a', '#6b4423', '#a0703a', '#d9b77a', '#111111'];
 const CURSOR_COL = ['#38bdf8', '#fb7185'];
 // Floodlight pylons at the four corners of the stadium (shadows point away from each).
@@ -145,7 +152,7 @@ export class Renderer {
     ctx.fillStyle = g;
     this.quad(pts, g);
     // Surround (darker grass) and far ad boards.
-    this.quad([[x0, -HW - 6, 0], [x1, -HW - 6, 0], [x1, HW + 9, 0], [x0, HW + 9, 0]], '#2f6f35');
+    this.quad([[x0, -HW - 6, 0], [x1, -HW - 6, 0], [x1, HW + 9, 0], [x0, HW + 9, 0]], '#2e5a35');
     this.drawBoards(-HW - 4.2, x0, x1);
   }
 
@@ -187,7 +194,7 @@ export class Renderer {
       const xa = Math.max(X0, -HL + k * w), xb = Math.min(X1, -HL + (k + 1) * w);
       const a = this.P(xb, Y1, 0), b = this.P(xb, Y0, 0), c = this.P(xa, Y0, 0), d = this.P(xa, Y1, 0);
       if (Math.max(a.x, b.x) < 0 || Math.min(c.x, d.x) > this.W) continue;
-      this.quad([[xa, Y0, 0], [xb, Y0, 0], [xb, Y1, 0], [xa, Y1, 0]], k & 1 ? '#3a8a41' : '#46994b');
+      this.quad([[xa, Y0, 0], [xb, Y0, 0], [xb, Y1, 0], [xa, Y1, 0]], k & 1 ? '#3e7845' : '#47844d');
     }
     const grass = [[X0, Y0, 0], [X1, Y0, 0], [X1, Y1, 0], [X0, Y1, 0]];
     // Uneven tone and worn areas: goalmouths, penalty spots and the centre circle take the most wear.
@@ -369,7 +376,7 @@ export class Renderer {
       this.playerShadow(p.x, p.y, p.anim === ANIM.DOWN || p.anim === ANIM.SLIDE || p.anim === ANIM.DIVE ? 0.45 : 1);
     }
     const bs = this.P(s.ball.x, s.ball.y, 0);
-    ctx.fillStyle = `rgba(0,0,0,${0.35 - Math.min(0.2, s.ball.z * 0.04)})`;
+    ctx.fillStyle = `rgba(0,0,0,${0.46 - Math.min(0.26, s.ball.z * 0.05)})`;
     ctx.beginPath(); ctx.ellipse(bs.x + s.ball.z * bs.s * 0.06, bs.y, Math.max(2, bs.s * 0.13), Math.max(1, bs.s * 0.06), 0, 0, Math.PI * 2); ctx.fill();
 
     if (ui.crossAim) this.drawCrossAim(s, ui.crossAim, CURSOR_COL[ui.mySeat]);
@@ -396,7 +403,7 @@ export class Renderer {
     const ctx = this.ctx;
     const c = this.P(x, y, 0);
     if (c.x < -120 || c.x > this.W + 120) return;
-    ctx.fillStyle = 'rgba(0,0,0,0.075)';
+    ctx.fillStyle = 'rgba(0,0,0,0.11)';
     for (const [lx, ly] of LIGHTS) {
       let dx = x - lx, dy = y - ly;
       const d = Math.hypot(dx, dy) || 1;
@@ -409,7 +416,7 @@ export class Renderer {
       ctx.closePath(); ctx.fill();
     }
     const e = this.P(x, y + 0.16, 0);
-    ctx.fillStyle = 'rgba(0,0,0,0.2)';
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
     ctx.beginPath(); ctx.ellipse(c.x, c.y, c.s * 0.3, Math.max(1, e.y - c.y), 0, 0, Math.PI * 2); ctx.fill();
   }
 
@@ -438,32 +445,53 @@ export class Renderer {
     const arms = [0, 1].map((k) => ik(P.sh[k], P.hands[k], BONES.upper, BONES.fore,
       [P.elbowBend[0], P.elbowBend[1] + (k ? -0.35 : 0.35), P.elbowBend[2]]));
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    const seg = (a, b, w, col) => {
+    const far = cf > 0 ? 1 : 0, near = 1 - far; // index 0 is his left side
+    const ol = u > 9 ? 'rgba(10,14,20,0.42)' : null; // thin outline for definition at normal zoom
+    // A limb segment, tapered from w0 to w1 (metres), with a soft outline.
+    const seg = (a, b, w0, col, w1 = w0) => {
       const A = W(a), B = W(b);
-      ctx.strokeStyle = col; ctx.lineWidth = Math.max(1, w * u);
-      ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.stroke();
+      const dx = B.x - A.x, dy = B.y - A.y, L = Math.hypot(dx, dy) || 1e-3;
+      const nx = -dy / L, ny = dx / L;
+      const r0 = Math.max(0.6, w0 * u / 2), r1 = Math.max(0.6, w1 * u / 2);
+      const trace = (g) => {
+        ctx.beginPath();
+        ctx.moveTo(A.x + nx * (r0 + g), A.y + ny * (r0 + g));
+        ctx.lineTo(B.x + nx * (r1 + g), B.y + ny * (r1 + g));
+        ctx.arc(B.x, B.y, r1 + g, Math.atan2(ny, nx), Math.atan2(-ny, -nx), true);
+        ctx.lineTo(A.x - nx * (r0 + g), A.y - ny * (r0 + g));
+        ctx.arc(A.x, A.y, r0 + g, Math.atan2(-ny, -nx), Math.atan2(ny, nx), true);
+        ctx.closePath();
+      };
+      if (ol) { trace(0.7); ctx.fillStyle = ol; ctx.fill(); }
+      trace(0); ctx.fillStyle = col; ctx.fill();
     };
     const dot = (j, r, col) => { const A = W(j); ctx.fillStyle = col; ctx.beginPath(); ctx.arc(A.x, A.y, Math.max(1, r * u), 0, Math.PI * 2); ctx.fill(); };
+    const boot = BOOTS[(idx * 3 + team * 5) % BOOTS.length];
 
     const leg = (k) => {
+      const dim = k === far ? 0.8 : 1; // the far side of him is in his own shade
       const hip = P.hip[k], [knee, ankle] = legs[k];
       const m = mix(hip, knee, 0.5);
-      seg(hip, m, 0.19, kit.shorts);
-      seg(m, knee, 0.14, skin);
-      seg(knee, mix(knee, ankle, 0.2), 0.12, skin);
-      seg(mix(knee, ankle, 0.16), ankle, 0.115, kit.socks);
+      seg(hip, m, 0.2, shade(kit.shorts, dim), 0.17);
+      seg(m, knee, 0.15, shade(skin, dim), 0.12);
+      seg(knee, mix(knee, ankle, 0.2), 0.125, shade(skin, dim), 0.12);
+      seg(mix(knee, ankle, 0.16), ankle, 0.12, shade(kit.socks, dim), 0.085);
+      seg(mix(knee, ankle, 0.16), mix(knee, ankle, 0.26), 0.125, shade(kit.trim, dim * 0.95), 0.122); // sock band
       const fp = P.heel ? P.heel[k] : 0; // foot pointing down as the heel comes up
-      const toe = P.pitch ? [ankle[0] + 0.05, ankle[1], ankle[2] + 0.16]
-        : [ankle[0] + 0.2 * (1 - 0.45 * fp), ankle[1], ankle[2] - 0.03 - 0.12 * fp];
-      seg(ankle, toe, 0.095, '#0b0b0b');
+      const td = P.toes && P.toes[k];
+      const toe = td ? [ankle[0] + td[0], ankle[1] + td[1], ankle[2] + td[2]]
+        : P.pitch ? [ankle[0] + 0.05, ankle[1], ankle[2] + 0.16]
+          : [ankle[0] + 0.2 * (1 - 0.45 * fp), ankle[1], ankle[2] - 0.03 - 0.12 * fp];
+      seg(ankle, toe, 0.1, shade(boot, dim), 0.075);
     };
     const arm = (k) => {
+      const dim = k === far ? 0.8 : 1;
       const sh = P.sh[k], [elbow, hand] = arms[k];
-      const cut = mix(sh, elbow, isGK ? 1 : 0.55);
-      seg(sh, cut, 0.13, kit.sleeve);
-      if (!isGK) seg(cut, elbow, 0.1, skin);
-      seg(elbow, hand, 0.088, isGK ? kit.sleeve : skin);
-      dot(hand, isGK ? 0.07 : 0.05, isGK ? '#e5e7eb' : skin);
+      const cut = mix(sh, elbow, isGK ? 1 : 0.6);
+      seg(sh, cut, 0.135, shade(kit.sleeve, dim), 0.12);
+      if (!isGK) { seg(mix(sh, elbow, 0.55), cut, 0.122, shade(kit.trim, dim), 0.12); seg(cut, elbow, 0.1, shade(skin, dim), 0.09); }
+      seg(elbow, hand, 0.09, shade(isGK ? kit.sleeve : skin, dim), 0.07);
+      dot(hand, isGK ? 0.07 : 0.048, isGK ? shade('#e5e7eb', dim) : shade(skin, dim));
     };
 
     // Torso and shorts: outlines of the shoulder/hip box thickened along the chest normal, so the
@@ -475,16 +503,20 @@ export class Renderer {
     const shW = [wide(P.sh[0], shM, 1.1), wide(P.sh[1], shM, 1.1)];
     const hull = (pts) => convexHull(pts.map(W));
     const thick = (j, t) => [add(j, scale(n, t)), add(j, scale(n, -t))];
-    const far = cf > 0 ? 1 : 0, near = 1 - far; // index 0 is his left side
 
     arm(far);
     leg(far);
     leg(near);
     const shortsPts = [...thick(hipW[0], 0.1), ...thick(hipW[1], 0.1),
       ...thick(mix(P.hip[0], legs[0][0], 0.3), 0.08), ...thick(mix(P.hip[1], legs[1][0], 0.3), 0.08)];
-    fillPath(ctx, hull(shortsPts), kit.shorts);
+    const shortsHull = hull(shortsPts);
+    if (ol) { tracePath(ctx, shortsHull); ctx.strokeStyle = ol; ctx.lineWidth = 1.4; ctx.stroke(); }
+    fillPath(ctx, shortsHull, kit.shorts);
     const torso = hull([...thick(shW[0], 0.11), ...thick(shW[1], 0.11), ...thick(hipW[0], 0.09), ...thick(hipW[1], 0.09)]);
+    if (ol) { tracePath(ctx, torso); ctx.strokeStyle = ol; ctx.lineWidth = 1.4; ctx.stroke(); }
     fillPath(ctx, torso, kit.shirt);
+    ctx.save();
+    tracePath(ctx, torso); ctx.clip();
     if (kit.pattern && kit.pattern !== 'plain') {
       const t0 = W(shW[0]), t1 = W(shW[1]), b0 = W(hipW[0]), b1 = W(hipW[1]);
       const at = (fa, fv) => { // fa across (0 left .. 1 right), fv down (0 shoulders .. 1 hips)
@@ -495,11 +527,21 @@ export class Renderer {
       const bands = kit.pattern === 'stripes' ? [[0.1, 0.3], [0.5, 0.7], [0.9, 1.1]].map(([a0, a1]) => [at(a0, 0), at(a1, 0), at(a1, 1), at(a0, 1)])
         : kit.pattern === 'hoops' ? [[0, 0.25], [0.5, 0.75]].map(([v0, v1]) => [at(-0.2, v0), at(1.2, v0), at(1.2, v1), at(-0.2, v1)])
           : kit.pattern === 'band' ? [[at(0.34, 0), at(0.66, 0), at(0.66, 1), at(0.34, 1)]] : [];
-      ctx.save();
-      tracePath(ctx, torso); ctx.clip();
       for (const b of bands) fillPath(ctx, b, kit.sleeve);
-      ctx.restore();
     }
+    // Light from above and a touch from his near side: shoulders lit, far flank and waist in shade.
+    {
+      const nS = W(P.sh[near]), fS = W(P.sh[far]), top = W(shM), bot = W(hipM);
+      const gx = ctx.createLinearGradient(nS.x, nS.y, fS.x, fS.y);
+      gx.addColorStop(0, 'rgba(255,255,255,0.06)'); gx.addColorStop(0.55, 'rgba(0,0,0,0)'); gx.addColorStop(1, 'rgba(0,0,0,0.22)');
+      fillPath(ctx, torso, gx);
+      const gy = ctx.createLinearGradient(top.x, top.y, bot.x, bot.y);
+      gy.addColorStop(0, 'rgba(255,255,255,0.1)'); gy.addColorStop(0.5, 'rgba(0,0,0,0)'); gy.addColorStop(1, 'rgba(0,0,0,0.16)');
+      fillPath(ctx, torso, gy);
+    }
+    ctx.restore();
+    // Collar in the trim colour.
+    seg(mix(P.sh[0], P.neck, 0.55), mix(P.sh[1], P.neck, 0.55), 0.05, kit.trim);
     if (sf < -0.3 && u > 12 && !P.pitch) { // back to the camera: shirt number
       const c = W(mix(shM, hipM, 0.42));
       ctx.fillStyle = kit.trim;
@@ -508,11 +550,24 @@ export class Renderer {
       ctx.fillText(String(meta.num), c.x, c.y);
     }
     arm(near);
-    seg(shM, P.neck, 0.1, skin);
-    // Head: hair toward the back, face toward the front, ordered by which way he's looking.
+    seg(shM, P.neck, 0.11, shade(skin, 0.88), 0.1);
+    // Head: an oval a little taller than wide, hair as a cap over the crown and down the back,
+    // ordered by which way he's looking; a soft shadow under the jaw.
     const hd = P.head;
-    const back = [hd[0] - 0.035, hd[1], hd[2] + 0.025], front = [hd[0] + 0.03, hd[1], hd[2] - 0.012];
-    if (sf < -0.25) { dot(hd, 0.118, skin); dot(back, 0.115, hair); } else { dot(back, 0.115, hair); dot(front, 0.104, skin); }
+    const H = W(hd), hr = Math.max(1.2, 0.112 * u);
+    const back = W([hd[0] - 0.04, hd[1], hd[2] + 0.03]);
+    const face = W([hd[0] + 0.035, hd[1], hd[2] - 0.01]);
+    const headOval = (c, r, col) => { ctx.fillStyle = col; ctx.beginPath(); ctx.ellipse(c.x, c.y, r * 0.92, r * 1.08, 0, 0, Math.PI * 2); ctx.fill(); };
+    if (ol) headOval(H, hr + 0.7, ol);
+    if (sf < -0.25) { headOval(H, hr, skin); headOval(back, hr * 0.98, hair); }
+    else {
+      headOval(back, hr * 0.98, hair);
+      headOval(face, hr * 0.93, skin);
+      // Hairline over the forehead and a darker cheek on his far side.
+      ctx.fillStyle = hair; ctx.beginPath(); ctx.ellipse(face.x, face.y - hr * 0.55, hr * 0.85, hr * 0.42, 0, Math.PI, Math.PI * 2); ctx.fill();
+      const fs = W([hd[0] + 0.03, hd[1] + (far ? -0.05 : 0.05), hd[2] - 0.02]);
+      ctx.fillStyle = 'rgba(0,0,0,0.14)'; ctx.beginPath(); ctx.ellipse(fs.x, fs.y, hr * 0.45, hr * 0.7, 0, 0, Math.PI * 2); ctx.fill();
+    }
   }
 
   drawCursor(s, id, t, ui) {

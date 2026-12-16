@@ -1,7 +1,7 @@
 // Player figure: a small skeleton posed from the snapshot (gait phase, speed, action progress)
 // in the player's own frame — f forward, s to his left, z up, in metres — and projected through
 // the broadcast camera by the renderer, so limbs read correctly from every angle.
-import { ANIM } from '../shared/constants.js';
+import { ANIM, STRIKE } from '../shared/constants.js';
 import { clamp } from '../shared/util.js';
 
 export const BONES = { thigh: 0.46, shin: 0.46, upper: 0.3, fore: 0.28 };
@@ -29,14 +29,16 @@ export function ik(a, c, l1, l2, bend) {
 }
 
 // Upright body from a few targets: hip height, forward lean, both feet and both hands.
-function upright(hipZ, lean, feet, hands, lift = 0) {
+function upright(hipZ, lean, feet, hands, lift = 0, sideLean = 0, twist = 0) {
   const up = hipZ - 0.95 + lift;
   const hip = [[0, 0.1, hipZ + lift], [0, -0.1, hipZ + lift]];
-  const sh = [[lean, 0.2, 1.45 + up], [lean, -0.2, 1.45 + up]];
+  // twist: shoulders turned (radians, + toward his left) relative to the hips.
+  const cs = Math.cos(twist) * 0.2, ss = Math.sin(twist) * 0.2;
+  const sh = [[lean - ss, cs + sideLean, 1.45 + up], [lean + ss, -cs + sideLean, 1.45 + up]];
   return {
     hip, sh,
-    neck: [lean * 1.12, 0, 1.54 + up],
-    head: [lean * 1.22 + 0.02, 0, 1.68 + up],
+    neck: [lean * 1.12, sideLean * 1.1, 1.54 + up],
+    head: [lean * 1.22 + 0.02, sideLean * 1.2, 1.68 + up],
     feet: feet.map((f) => [f[0], f[1], f[2] + lift]),
     hands: hands.map((h) => [h[0], h[1], h[2] + lift]),
     kneeBend: [1, 0, 0.15], elbowBend: [-1, 0, -0.35],
@@ -120,20 +122,15 @@ export function pose(p, opt = {}) {
   }
   if (a === ANIM.DIVE) return divePose(p, opt.diveSide || 1);
 
-  if (a === ANIM.KICK || a === ANIM.TACKLE) {
+  if (a === ANIM.TACKLE) {
+    // Standing tackle: the leg shoots out at the ball straight away (the challenge is settled at
+    // once), holds for a beat, then he recovers.
     const k = (p.ex % 1000) / 100;
-    const str = [0.6, 0.85, 1][Math.floor(p.ex / 1000)] || 0.6;
-    if (a === ANIM.TACKLE) {
-      const t = ease(Math.min(1, k * 2));
-      return upright(0.86 - 0.06 * t, 0.12, [[-0.12, 0.16, 0.08], lerp3([0.1, -0.1, 0.08], [0.68, -0.06, 0.1], t)],
-        [[0.05, 0.42, 1.15], [-0.05, -0.42, 1.12]]);
-    }
-    let foot;
-    if (k < 0.5) foot = lerp3([0, -0.12, 0.08], [-0.36 * str, -0.1, 0.12 + 0.42 * str], ease(k / 0.5));
-    else foot = lerp3([0.3, -0.06, 0.12], [0.45 + 0.2 * str, -0.02, 0.22 + 0.55 * str * str], ease((k - 0.5) / 0.5));
-    const lean = k < 0.5 ? -0.02 : 0.05 * str;
-    return upright(0.93, lean, [[0.14, 0.17, 0.08], foot], [[0.15, 0.5, 1.2], [-0.25, -0.3, 1.0]]);
+    const t = k < 0.25 ? ease(k / 0.25) : 1 - 0.85 * ease(clamp((k - 0.45) / 0.55, 0, 1));
+    return upright(0.86 - 0.08 * t, 0.12 + 0.06 * t, [[-0.12, 0.16, 0.08], lerp3([0.1, -0.1, 0.08], [0.72, -0.04, 0.1], t)],
+      [[0.05 + 0.1 * t, 0.42, 1.15], [-0.1, -0.42, 1.05]]);
   }
+  if (a === ANIM.KICK) return strikePose(p);
 
   if (a === ANIM.THROW) {
     const k = (p.ex % 1000) / 100;
@@ -215,5 +212,72 @@ export function pose(p, opt = {}) {
   const P = upright(hipZ, lean, feet, hands);
   P.elbowBend = [-1, 0, -0.25 + run * 0.2];
   P.heel = feet.map((f) => clamp((f[2] - 0.08) * 2, 0, 1));
+  return P;
+}
+
+// Striking the ball. ex: foot (ten-thousands, 0 left 1 right), style (thousands, STRIKE), progress
+// (0..99: back-lift to 50 = contact, then the follow-through). Each style has its own back-lift,
+// contact and follow-through for the kicking foot, a planted standing foot beside the ball, body
+// lean, arms out for balance and the angle of the foot (side-foot open, laces pointed, chip
+// under it). Contact (k = 0.5) is the moment the ball leaves the foot.
+const STYLE = {
+  //            back-lift            contact             follow-through      lean b/c/f            toe at contact
+  [STRIKE.SIDE]: { B: [-0.24, 0.2, 0.2], C: [0.42, 0.05, 0.1], F: [0.72, -0.04, 0.22], L: [0, 0.05, 0.04], toe: 'side', arm: 0.4 },
+  [STRIKE.LOFT]: { B: [-0.45, 0.12, 0.52], C: [0.4, 0.03, 0.08], F: [0.68, 0, 0.98], L: [0, -0.1, -0.15], toe: 'under', arm: 0.9 },
+  [STRIKE.LACES]: { B: [-0.55, 0.08, 0.66], C: [0.44, 0, 0.12], F: [0.88, -0.08, 0.78], L: [0.02, 0.13, 0.1], toe: 'point', arm: 1, hop: 1 },
+  [STRIKE.DRIVEN]: { B: [-0.42, 0.1, 0.45], C: [0.43, 0, 0.11], F: [0.82, -0.05, 0.46], L: [0, 0.11, 0.08], toe: 'point', arm: 0.7 },
+  [STRIKE.TOUCH]: { B: [0.04, 0.09, 0.13], C: [0.34, 0.03, 0.1], F: [0.42, 0.02, 0.14], L: [0.03, 0.04, 0.04], toe: 'side', arm: 0.15 },
+  [STRIKE.CHIP]: { B: [-0.3, 0.1, 0.32], C: [0.38, 0, 0.05], F: [0.5, 0, 0.56], L: [0, -0.1, -0.06], toe: 'under', arm: 0.6 },
+  [STRIKE.WHIP]: { B: [-0.42, 0.32, 0.5], C: [0.4, 0.06, 0.1], F: [0.52, -0.46, 0.62], L: [0, -0.04, 0.02], toe: 'side', arm: 0.9, twist: 0.35 },
+  [STRIKE.VOLLEY]: { B: [-0.3, 0.3, 0.62], C: [0.36, 0.18, 0.72], F: [0.6, -0.22, 0.92], L: [0, 0.02, 0.04], toe: 'point', arm: 1, side: 0.18 },
+};
+
+function strikePose(p) {
+  const v = Math.max(0, p.ex);
+  const kf = Math.floor(v / 10000) ? 1 : 0;                  // kicking foot: 0 left, 1 right
+  const style = Math.floor(v / 1000) % 10;
+  const k = (v % 1000) / 100;
+  const ss = kf === 0 ? 1 : -1;                               // his left is +s
+  const side = (q) => [q[0], q[1] * ss, q[2]];
+
+  if (style === STRIKE.CHEST || style === STRIKE.THIGH) {
+    // Bringing it down: chest out and leaning back to cushion it, or the thigh lifted to meet it.
+    const t = Math.sin(Math.PI * clamp(k * 1.3 - 0.15, 0, 1));
+    if (style === STRIKE.CHEST) {
+      return upright(0.93 - 0.05 * t, 0.02 - 0.2 * t, [[0.06, 0.15, 0.08], [-0.04, -0.15, 0.08]],
+        [[-0.05, 0.48 + 0.1 * t, 1.12 + 0.12 * t], [-0.05, -0.48 - 0.1 * t, 1.12 + 0.12 * t]]);
+    }
+    const kick = lerp3(side([0.02, 0.12, 0.08]), side([0.28, 0.1, 0.42]), t);
+    const plant = side([-0.04, -0.14, 0.08]);
+    return upright(0.94, -0.03 * t, kf === 0 ? [kick, plant] : [plant, kick], [[0.08, 0.42, 1.08], [0.08, -0.42, 1.08]]);
+  }
+
+  const S = STYLE[style] || STYLE[STRIKE.SIDE];
+  const R0 = side([0.0, 0.12, 0.08]), R1 = side([0.26, 0.12, 0.08]);
+  const B = side(S.B), C = side(S.C), F = side(S.F);
+  let foot, lean;
+  if (k < 0.3) { foot = lerp3(R0, B, ease(k / 0.3)); lean = lerpN(0, S.L[0], k / 0.3); }
+  else if (k < 0.5) { foot = lerp3(B, C, ease((k - 0.3) / 0.2)); lean = lerpN(S.L[0], S.L[1], (k - 0.3) / 0.2); }
+  else if (k < 0.78) { foot = lerp3(C, F, ease((k - 0.5) / 0.28)); lean = lerpN(S.L[1], S.L[2], (k - 0.5) / 0.28); }
+  else { foot = lerp3(F, R1, ease((k - 0.78) / 0.22)); lean = lerpN(S.L[2], 0.03, (k - 0.78) / 0.22); }
+  // Standing foot planted beside the ball, a little behind it; a big strike carries him off it
+  // in a small hop after contact.
+  const hop = S.hop && k > 0.55 && k < 0.9 ? Math.sin(Math.PI * (k - 0.55) / 0.35) * 0.07 : 0;
+  const plant = side([0.3, -0.18, 0.08 + hop]);
+  const feet = kf === 0 ? [foot, plant] : [plant, foot];
+  // Arms: the one opposite the kicking leg out wide and forward for balance, the other back.
+  const swing = clamp(k < 0.5 ? k / 0.5 : 1 - (k - 0.5) * 1.2, 0, 1) * S.arm;
+  const opp = side([0.1 + 0.15 * swing, -(0.36 + 0.24 * swing), 1.0 + 0.3 * swing]);
+  const same = side([-0.15 - 0.15 * swing, 0.3 + 0.08 * swing, 0.95 + 0.08 * swing]);
+  const hands = kf === 0 ? [same, opp] : [opp, same];
+  const P = upright(0.93 - 0.04 * swing, lean, feet, hands, 0, (S.side || 0) * -ss * swing, (S.twist || 0) * ss * (k > 0.5 ? swing : -swing * 0.5));
+  // Foot angle for the renderer: side-foot opens the foot out, laces point the toe, a chip and a
+  // lofted ball get under it.
+  const near = Math.abs(k - 0.5) < 0.2;
+  const toes = [null, null];
+  if (near) {
+    toes[kf] = S.toe === 'side' ? [0.05, 0.19 * ss, -0.02] : S.toe === 'point' ? [0.13, 0, -0.15] : [0.18, 0, 0.04];
+  }
+  P.toes = toes;
   return P;
 }
