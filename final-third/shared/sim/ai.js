@@ -44,14 +44,14 @@ function rawShapeFx(T, p, inPoss) {
   return fx;
 }
 
-// Height of the back four (team frame, 0 = own goal line). It steps up with the ball: about 12 m
-// from goal with the ball 21 m out, 31 m with the ball on halfway, 42 m with the ball deep in the
-// opposition half. In possession it sits higher and the full-backs push on.
+// Height of the back four (team frame, 0 = own goal line). It steps up with the ball: about 18 m
+// from goal with the ball 21 m out (the edge of the box), 37 m with the ball on halfway, 48 m with
+// the ball deep in the opposition half. In possession it sits higher and the full-backs push on.
 export function defLineFx(T, inPoss) {
   const b = T.ballFx;
   const press = (T.style ? T.style.press : 0.5) - 0.5;
   if (inPoss) return clamp(0.2 + (b - 0.3) * 0.65 + press * 0.04, 0.15, 0.56);
-  return clamp(0.11 + (b - 0.2) * 0.6 + press * 0.05, 0.07, 0.42);
+  return clamp(0.17 + (b - 0.2) * 0.62 + press * 0.05, 0.08, 0.46);
 }
 
 function offsideLine(m, T) {
@@ -84,7 +84,7 @@ export function prepare(m) {
       .map((p) => [p, Math.hypot(p.x - b.x, p.y - b.y) - (toFx(D, p.x) < toFx(D, b.x) ? 1.5 : 0)])
       .sort((a, z) => a[1] - z[1]);
     if (cands[0]) m.presser[D.index] = cands[0][0].id;
-    if (cands[1] && (!human || D.mateHeld)) m.cover[D.index] = cands[1][0].id;
+    if (cands[1] && (!human || D.mateHeld || toFx(D, b.x) > 0.3)) m.cover[D.index] = cands[1][0].id;
     assignMarks(m, D, c);
   }
 }
@@ -293,19 +293,27 @@ function defend(m, p, c, T) {
         && m.rand() < 0.35 * m.cpuLevel(T.index) * DT) {
         act.startSlide(m, p, Math.atan2(b.y + c.vy * 0.15 - p.y, b.x + c.vx * 0.15 - p.x));
       }
+    } else if (T.ballFx > 0.3) {
+      // Your teammate nearest the ball, outside your own third: close him down from the front
+      // (as the CPU does to you) and challenge.
+      const behind = closeDown(m, p, c, T, d);
+      if (d < 1.4 && !behind && m.rand() < 1.6 * DT) act.tryTackle(m, p, c);
     } else {
-      // Contain: stay goal-side and jockey, nick it only if it's handed over.
+      // In your own third: get tight goal-side and challenge when it's there to win, rather than
+      // backing off.
       const vx = gx - c.x, vy = -c.y;
       const l = Math.hypot(vx, vy) || 1;
-      seek(p, c.x + (vx / l) * 2.2, c.y + (vy / l) * 2.2, { sprint: d > 6 });
-      if (d < 1.1 && m.rand() < 0.5 * DT) act.tryTackle(m, p, c);
+      seek(p, c.x + (vx / l) * 1.1, c.y + (vy / l) * 1.1, { sprint: d > 3 });
+      if (d < 1.4 && !act.tackleFromBehind(m, p, c) && m.rand() < 1.2 * DT) act.tryTackle(m, p, c);
     }
     return;
   }
   if (m.cover[T.index] === p.id) {
+    // Second man: close behind the presser, nearer still outside your own third to squeeze him.
     const vx = gx - c.x, vy = -c.y;
     const l = Math.hypot(vx, vy) || 1;
-    seek(p, c.x + (vx / l) * 6, c.y + (vy / l) * 6);
+    const k = T.ballFx > 0.3 ? 3.5 : 6;
+    seek(p, c.x + (vx / l) * k, c.y + (vy / l) * k, { sprint: Math.hypot(p.x - c.x, p.y - c.y) > k + 6 });
     return;
   }
   const st = shapeTarget(m, p);

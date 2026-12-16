@@ -193,7 +193,24 @@ export const THROUGH_EXTRA = 2.5;
 // there a moment before him.
 // Never slower than a pass to his feet plus THROUGH_EXTRA, so △ always leaves the foot quicker
 // than ✕ to the same man; if that beats him to the spot he takes it in his stride further on.
+// How far a ball played from (sx, sy) through pt can run before it crosses a touchline or byline.
+function roomAlong(sx, sy, pt) {
+  const dx = pt.x - sx, dy = pt.y - sy, d = Math.hypot(dx, dy) || 1;
+  const ux = dx / d, uy = dy / d;
+  let t = Infinity;
+  if (ux > 1e-6) t = Math.min(t, (HL - sx) / ux); else if (ux < -1e-6) t = Math.min(t, (-HL - sx) / ux);
+  if (uy > 1e-6) t = Math.min(t, (HW - sy) / uy); else if (uy < -1e-6) t = Math.min(t, (-HW - sy) / uy);
+  return t;
+}
+
+// Never so hard that, if he doesn't get to it, it runs out of play: it would stop short of the line.
 function throughV0(m, mate, sx, sy, pt) {
+  const raw = throughV0Raw(m, mate, sx, sy, pt);
+  const cap = Math.min(30, groundSpeedFor(Math.max(1, roomAlong(sx, sy, pt) - 1.5), 0));
+  return Math.min(cap, raw);
+}
+
+function throughV0Raw(m, mate, sx, sy, pt) {
   const d = Math.hypot(pt.x - sx, pt.y - sy);
   let v0 = Math.min(groundSpeedFor(d, passArrive(d) + THROUGH_EXTRA), 30);
   if (!mate) return v0;

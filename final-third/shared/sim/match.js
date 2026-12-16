@@ -140,11 +140,7 @@ export class Match {
     if (this.phase === PHASE.PLAY || this.phase === PHASE.DEAD || this.phase === PHASE.RESTART) {
       this.clock += this.gameSecPerTick;
       const end = this.period * 45 * 60;
-      if (this.clock >= end) {
-        const b = this.ball;
-        const attackOn = this.phase === PHASE.PLAY && b.owner < 0 && Math.abs(b.x) > HL - 22 && this.clock < end + 90;
-        if (!attackOn) this.endPeriod();
-      }
+      if (this.clock >= end && !this.playOn(end)) this.endPeriod();
     }
   }
 
@@ -1165,7 +1161,7 @@ export class Match {
     const b = this.ball;
     if (b.owner >= 0) { b.owner = -1; b.hands = false; }
     for (const p of this.players) { p.pending = null; p.buffer = null; p.savePlan = null; p.smother = null; p.runT = 0; p.runTo = null; }
-    this.offside = null; this.lastPass = null; this.lastShot = null; this.penalty = null;
+    this.offside = null; this.lastPass = null; this.lastShot = null; this.penalty = null; this.penaltyLive = false;
     b.receiver = -1;
     this.phase = PHASE.DEAD; this.phaseT = 0;
     this.pendingRestart = r;
@@ -1453,6 +1449,7 @@ export class Match {
 
   takeRestart() {
     this.phase = PHASE.PLAY; this.phaseT = 0;
+    this.penaltyLive = !!(this.restart && this.restart.type === 'penalty');
     this.setPieceT = this.restart && (this.restart.type === 'corner' || this.restart.type === 'throw') ? 4 : 0;
     for (const p of this.players) p.spot = null;
     if (this.penalty) {
@@ -1514,7 +1511,33 @@ export class Match {
     }
   }
 
+  // Time's up, but the referee lets play go on: a penalty is always taken and played out, and a
+  // dangerous attack runs until the ball is cleared from the danger area or goes dead (up to
+  // about two extra game minutes).
+  playOn(end) {
+    const r = this.phase === PHASE.DEAD ? this.pendingRestart : this.restart;
+    if (r && r.type === 'penalty' && this.phase !== PHASE.PLAY) return true;
+    if (this.phase !== PHASE.PLAY) return false;
+    if (this.penaltyLive) { if (this.dangerous()) return true; this.penaltyLive = false; return false; }
+    if (this.clock > end + 120) return false;
+    return this.dangerous();
+  }
+
+  dangerous() {
+    const b = this.ball;
+    if (b.owner >= 0 && b.hands) return false; // the keeper has it
+    if (this.lastShot || this.crossFlight) return true;
+    const inBox = Math.abs(b.x) > HL - PITCH.BOX_D && Math.abs(b.y) < PITCH.BOX_HW;
+    if (inBox) return true;
+    // In the final third, going toward that goal.
+    const team = b.owner >= 0 ? this.players[b.owner].team : b.lastTeam;
+    if (team < 0) return false;
+    const dir = this.teams[team].dir;
+    return b.x * dir > HL - 30;
+  }
+
   endPeriod() {
+    this.penaltyLive = false;
     const b = this.ball;
     for (const p of this.players) { p.pending = null; p.buffer = null; p.savePlan = null; }
     if (this.period === 1) {
