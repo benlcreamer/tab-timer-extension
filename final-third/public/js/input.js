@@ -139,7 +139,7 @@ export function controlsHelp(layoutId) {
     ['Pass: tap = nearest, hold = further  ·  Pressure', k(BTN.PASS), '✕'],
     ['Lofted pass / Cross (short = near post, long = back post)  ·  Slide tackle', k(BTN.LOB), '○'],
     ['Shoot (hold for power, stick aims)  ·  Teammate pressure', k(BTN.SHOOT), '□'],
-    ['Through ball  ·  Keeper rush', k(BTN.THROUGH), '△'],
+    ['Through ball  ·  + L1 chipped  ·  Keeper rush', k(BTN.THROUGH), '△'],
     ['Switch player  ·  + ✕ one-two', k(BTN.SWITCH), 'L1'],
     ['Sprint', k(BTN.SPRINT), 'R1'],
     ['Pause', 'Esc / P', 'Options'],

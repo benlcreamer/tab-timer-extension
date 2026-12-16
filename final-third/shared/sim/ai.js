@@ -194,7 +194,7 @@ export function attackPoint(m, p) {
 }
 
 // Highest ball he can head: standing jump plus aerial ability.
-export const headReach = (p) => 1.88 + (p.a.aer ?? p.a.phy) * 0.009;
+export const headReach = act.headReach;
 // Aerial duel strength: mostly heading ability, the rest strength.
 export const aerialPower = (p) => (p.a.aer ?? p.a.phy) * 0.65 + p.a.phy * 0.35;
 
@@ -253,7 +253,7 @@ function defend(m, p, c, T) {
     if (aggressive) {
       const lead = Math.min(0.35, d / 20);
       seek(p, b.x + c.vx * lead, b.y + c.vy * lead, { sprint: d > 2.5, arrive: false });
-      if (d < 1.3 && m.rand() < m.tackleRate(T.index) * DT) act.tryTackle(m, p, c);
+      if (d < 1.3 && m.rand() < m.tackleRate(T.index) * (Math.hypot(c.vx, c.vy) < 1.5 ? 1.6 : 1) * DT) act.tryTackle(m, p, c);
       if (!human && d < 2.4 && d > 1.0 && Math.hypot(c.vx, c.vy) > 5.5 && !inOwnBox(T, b.x, b.y)
         && m.rand() < 0.35 * m.cpuLevel(T.index) * DT) {
         act.startSlide(m, p, Math.atan2(b.y + c.vy * 0.15 - p.y, b.x + c.vx * 0.15 - p.x));
@@ -462,7 +462,7 @@ function decide(m, p) {
       if (oppNear > myT * 0.85 && toFx(T, tx) < 0.97) {
         const r = laneRisk(m, p, tx, ty);
         const pr = (tx - p.x) * dir;
-        opts.push({ type: 'through', mate: q.id, score: 0.22 + pr * 0.022 - r + (q.runT > 0 ? 0.15 : 0), power: clamp((myT - 4) / 13, 0.1, 1), dx: tx - p.x, dy: ty - p.y });
+        opts.push({ type: 'through', mate: q.id, score: 0.22 + pr * 0.022 - r + (q.runT > 0 ? 0.15 : 0), power: clamp((myT - 4) / 13, 0.1, 1) * act.THROUGH_FULL, dx: tx - p.x, dy: ty - p.y });
       }
     }
   }

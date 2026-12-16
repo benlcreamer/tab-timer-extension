@@ -24,6 +24,7 @@ export function stepBall(b, dt = DT) {
       if (b.vz < -1.4) {
         b.vz = -b.vz * BOUNCE;
         b.vx *= BOUNCE_FRICTION; b.vy *= BOUNCE_FRICTION;
+        if (b.back) { b.vx *= 1 - b.back; b.vy *= 1 - b.back; b.vz *= 0.8; b.back = 0; }
         bounced = true;
       } else b.vz = 0;
     }
@@ -41,7 +42,7 @@ export function stepBall(b, dt = DT) {
 
 // Predicted free-ball path: samples every `every` ticks for `seconds`.
 export function predictPath(ball, seconds = 2.5, every = 3) {
-  const b = { x: ball.x, y: ball.y, z: ball.z, vx: ball.vx, vy: ball.vy, vz: ball.vz, spin: ball.spin || 0 };
+  const b = { x: ball.x, y: ball.y, z: ball.z, vx: ball.vx, vy: ball.vy, vz: ball.vz, spin: ball.spin || 0, back: ball.back || 0 };
   const out = [{ x: b.x, y: b.y, z: b.z, t: 0 }];
   const n = Math.round(seconds / DT);
   for (let i = 1; i <= n; i++) {

@@ -75,7 +75,9 @@ function passByRank(m, p, ang, power) {
 // moment (so pointing just in front of a man running in behind picks him), the stick's angle
 // counting far more than distance, and men making forward runs preferred. Pure, so the client
 // can mark the same man while △ is held. players: [{ id, team, x, y, vx, vy, down, gk }]
-export function throughCandidate(players, passer, dir, ang) {
+export function throughCandidate(players, passer, dir, ang, power = 0.5) {
+  // A tap looks to the man nearby (level with you, say); more gauge looks further afield.
+  const pref = 8 + clamp(power / THROUGH_FULL, 0, 1) * 14;
   for (const cone of [0.7, 1.4]) {
     let best = null, bs = Infinity;
     for (const q of players) {
@@ -86,7 +88,7 @@ export function throughCandidate(players, passer, dir, ang) {
       const a = Math.abs(angDiff(ang, Math.atan2(dy, dx)));
       if (a > cone) continue;
       const fwd = ((q.vx || 0) * dir) / 8;
-      const score = a * 3 + Math.abs(d - 18) / 40 + ((q.x - passer.x) * dir < -2 ? 0.8 : 0) - clamp(fwd, 0, 0.3);
+      const score = a * 3 + Math.abs(d - pref) / 25 + ((q.x - passer.x) * dir < -2 ? 0.8 : 0) - clamp(fwd, 0, 0.3);
       if (score < bs) { bs = score; best = q; }
     }
     if (best) return best.id;
@@ -96,7 +98,7 @@ export function throughCandidate(players, passer, dir, ang) {
 
 export function selectMate(m, p, ang, power, mode) {
   if (mode === 'through') {
-    const id = throughCandidate(m.players.map((q) => ({ id: q.id, team: q.team, x: q.x, y: q.y, vx: q.vx, vy: q.vy, down: q.state === 'down', gk: q.role === 'GK' })), p, m.teams[p.team].dir, ang);
+    const id = throughCandidate(m.players.map((q) => ({ id: q.id, team: q.team, x: q.x, y: q.y, vx: q.vx, vy: q.vy, down: q.state === 'down', gk: q.role === 'GK' })), p, m.teams[p.team].dir, ang, power);
     return id >= 0 ? m.players[id] : null;
   }
   // Through balls: the stick picks the runner (power only sets how far ahead of him it goes).
@@ -133,7 +135,7 @@ export function startKick(m, p, type, power, dx, dy, opts = {}) {
   if (p.pending || m.ball.owner !== p.id) return false;
   power = clamp(power, 0, 1);
   const ang = inputAngle(p, dx, dy);
-  const plan = { type, power, ang, dx, dy, first: !!opts.first, restart: opts.restart || null, mate: -1 };
+  const plan = { type, power, ang, dx, dy, first: !!opts.first, restart: opts.restart || null, mate: -1, chip: type === 'through' && !!opts.chip };
 
   if (type === 'pass' || type === 'through' || type === 'lob') {
     const mode = type === 'lob' ? 'lob' : type;
@@ -151,7 +153,7 @@ export function startKick(m, p, type, power, dx, dy, opts = {}) {
   const kickAng = plan.type === 'shoot' ? (plan.aimY != null ? Math.atan2(plan.aimY - m.ball.y, m.teams[p.team].dir * HL - m.ball.x) : angleToGoal(m, p)) : plan.mate >= 0 ? Math.atan2(m.players[plan.mate].y - p.y, m.players[plan.mate].x - p.x) : ang;
   const turn = Math.abs(angDiff(p.face, kickAng)) / Math.PI;
   const base = { pass: 0.05, through: 0.07, lob: 0.12, cross: 0.12, shoot: 0.14 }[plan.type];
-  plan.t = opts.instant ? 0 : (opts.first ? 0.02 : base) + turn * 0.22;
+  plan.t = opts.instant ? 0 : (opts.first ? 0.02 : plan.chip ? 0.12 : base) + turn * 0.22;
   plan.t0 = plan.t;
   plan.kickAng = kickAng;
   p.pending = plan;
@@ -215,9 +217,73 @@ function runnerTime(mate, pt) {
   return Math.max(0, dl - 0.5) / v + 0.55 * (1 - Math.min(1, along / v));
 }
 
-function throughRisk(m, p, mate, sx, sy, pt, v0) {
+// A chipped ball can be taken anywhere on the way down once it's below head height, not just
+// where it lands: who gets to some point of that descent first (and when the runner can take it).
+const CHIP_REACH = 2.9;
+function chipDescent(sx, sy, pt, air, reach = CHIP_REACH) {
+  const apex = 9.81 * air * air / 8;
+  const out = [];
+  for (const u of [0.7, 0.78, 0.86, 0.93, 1]) {
+    const z = 4 * apex * u * (1 - u);
+    if (z <= reach) out.push({ x: sx + (pt.x - sx) * u, y: sy + (pt.y - sy) * u, t: air * u });
+  }
+  return out.length ? out : [{ x: pt.x, y: pt.y, t: air }];
+}
+// How high a player can head the ball, jumping: set by his aerial rating.
+export const headReach = (p) => 1.88 + (p.a.aer ?? p.a.phy) * 0.009;
+
+// Hang time for a chip to pt: as flat as it can be while still clearing, with a little to spare,
+// the head of anyone standing near its path.
+function chipTime(m, p, sx, sy, pt) {
+  const lx = pt.x - sx, ly = pt.y - sy, ll = Math.hypot(lx, ly) || 1;
+  let apex = 1.6 + ll * 0.03;
+  for (const id of m.teams[1 - p.team].players) {
+    const o = m.players[id];
+    if (o.state !== 'normal') continue;
+    const u = ((o.x - sx) * lx + (o.y - sy) * ly) / (ll * ll);
+    if (u < 0.04 || u > 0.9) continue;
+    if (Math.hypot(o.x - (sx + lx * u), o.y - (sy + ly * u)) > 1.8) continue;
+    // He can get to it from a stride either side of where he stands.
+    const ua = Math.max(0.02, u - 1.5 / ll), ub = Math.min(0.98, u + 1.5 / ll);
+    apex = Math.max(apex, (headReach(o) + 0.25) / (4 * Math.min(ua * (1 - ua), ub * (1 - ub))));
+  }
+  return clamp(Math.sqrt(8 * apex / 9.81), 0.9, 2.4);
+}
+
+function chipRace(m, p, mate, sx, sy, pt, air) {
+  // Defenders can head it clear from high up; the runner wants it at chest height or lower.
+  const pts = chipDescent(sx, sy, pt, air);
+  const mine = chipDescent(sx, sy, pt, air, 1.7);
+  let tWin = Infinity, at = mine[mine.length - 1], late = Infinity;
+  for (const q of mine) {
+    const tr = mate ? runnerTime(mate, q) : 1.5;
+    late = Math.min(late, Math.max(0, tr - q.t - 0.45)); // backspin: it sits up for him a moment
+    const t = Math.max(tr, q.t);
+    if (t < tWin) { tWin = t; at = q; }
+  }
+  // Landing before he gets there, it skips on away from him.
+  let risk = clamp(late / 0.35, 0, 3);
+  for (const id of m.teams[1 - p.team].players) {
+    const o = m.players[id];
+    if (o.state !== 'normal') continue;
+    const so = sprintOf(o);
+    let tO = Infinity;
+    for (const q of pts) {
+      const dq = Math.hypot(q.x - o.x, q.y - o.y);
+      // Facing the ball, he has to turn to chase one dropping behind him.
+      // A chip takes a moment longer to read than a ball along the ground.
+      const turn = dq > 0.5 ? 0.45 * (1 - (Math.cos(o.face) * (q.x - o.x) + Math.sin(o.face) * (q.y - o.y)) / dq) / 2 : 0;
+      tO = Math.min(tO, Math.max(Math.max(0, dq - 0.8) / so + 0.55 + turn, q.t));
+    }
+    risk = Math.max(risk, clamp((tWin + 0.15 - tO) / 0.5, 0, 3));
+  }
+  return { risk, at };
+}
+
+function throughRisk(m, p, mate, sx, sy, pt, v0, air = 0) {
+  if (air) return chipRace(m, p, mate, sx, sy, pt, air).risk;
   const tR = mate ? runnerTime(mate, pt) : 1.5;
-  const tBall = groundTimeFor(Math.hypot(pt.x - sx, pt.y - sy), v0);
+  const tBall = air || groundTimeFor(Math.hypot(pt.x - sx, pt.y - sy), v0);
   // When he can take it: once he's there and the ball is (he steps toward it, so a little early).
   const tArrive = Math.max(tR, (isFinite(tBall) ? tBall : 3) * 0.7);
   const lx = pt.x - sx, ly = pt.y - sy, ll = Math.hypot(lx, ly) || 1;
@@ -238,6 +304,81 @@ function throughRisk(m, p, mate, sx, sy, pt, v0) {
     risk = Math.max(risk, clamp((so * Math.max(0, (isFinite(tq) ? tq : 2) - 0.35) + 0.2 - reach) / 1.2, 0, 3));
   }
   return risk;
+}
+
+// Through balls. Into the runner's path for him to run onto: along the way he's running if he's on
+// the move (turned toward goal if he's going backwards), goal-side if he's standing. Up to 80% of
+// the gauge (THROUGH_FULL) sets how far ahead, from about 3 m (a tap: into his feet as he sets
+// off) to 18 m (a race in behind); above that it's overhit, further and quicker than you'd want,
+// and the passer stops picking his spot round defenders. If an opponent would reach the spot first
+// or cut it out on the way, a shorter or angled spot that the runner wins is chosen instead; how
+// carefully depends on the passer's passing, which also sets how close to the spot it ends up.
+// L1 held: chipped over the top, dropping on the spot so only the race to it matters.
+export const THROUGH_FULL = 0.8;
+export function throughLead(power) {
+  const over = clamp((power - THROUGH_FULL) / (1 - THROUGH_FULL), 0, 1);
+  return { lead: 3 + clamp(power / THROUGH_FULL, 0, 1) * 15 + over * 10, over };
+}
+
+function throughBall(m, p, plan, mate, sx, sy, noOffside) {
+  const T = m.teams[p.team];
+  const b = m.ball;
+  const skill = clamp((p.a.pas - 45) / 45, 0, 1);
+  const anchor = mate || { x: sx + Math.cos(plan.ang) * 14, y: sy + Math.sin(plan.ang) * 14, vx: 0, vy: 0 };
+  const gx = T.dir * HL - anchor.x, gy = clamp(-anchor.y, -GOAL_HW * 3, GOAL_HW * 3);
+  const gl = Math.hypot(gx, gy) || 1;
+  // Standing: goal-side, angled a little toward goal and the stick.
+  let rx = T.dir * 1.0 + (gx / gl) * 0.6 + Math.cos(plan.ang) * 0.25;
+  let ry = (gy / gl) * 0.6 + Math.sin(plan.ang) * 0.25;
+  let rl = Math.hypot(rx, ry) || 1; rx /= rl; ry /= rl;
+  // On the move: his path, unless that's back toward his own goal.
+  const sp = Math.hypot(anchor.vx, anchor.vy);
+  if (sp > 1.5 && (anchor.vx * T.dir) / sp > -0.3) {
+    const w = clamp((sp - 1.5) / 3.5, 0, 1) * 0.85;
+    rx = rx * (1 - w) + (anchor.vx / sp) * w; ry = ry * (1 - w) + (anchor.vy / sp) * w;
+    rl = Math.hypot(rx, ry) || 1; rx /= rl; ry /= rl;
+  }
+  let { lead, over } = throughLead(plan.power);
+  const room = (T.dir * HL - 3 - anchor.x) * T.dir; // don't play it out over the goal line...
+  if (rx * T.dir > 0.1 && !over) lead = Math.max(1.5, Math.min(lead, room / (rx * T.dir))); // ...unless overhit
+  const ra = Math.atan2(ry, rx);
+  // How hard he looks for the safe spot: a good passer weighs the risk heavily, an overhit ball not at all.
+  const care = (4 + skill * 8) * (1 - over);
+  let pick = null, pickScore = Infinity;
+  for (const f of [1, 0.8, 1.2, 0.6, 0.4, 3 / lead, 1.5 / lead]) {
+    for (const off of [0, -0.3, 0.3, -0.6, 0.6]) {
+      const L = Math.max(1.5, lead * f);
+      const pt = clampToPitch({ x: anchor.x + Math.cos(ra + off) * L, y: anchor.y + Math.sin(ra + off) * L }, over ? 0.3 : 2);
+      if ((pt.x - anchor.x) * T.dir < -0.5) continue; // never behind the runner
+      const d = Math.hypot(pt.x - sx, pt.y - sy);
+      const v0 = plan.chip ? 0 : throughV0(m, mate, sx, sy, pt);
+      const risk = throughRisk(m, p, mate, sx, sy, pt, v0, plan.chip ? chipTime(m, p, sx, sy, pt) : 0);
+      const score = risk * care + Math.abs(L - lead) * 0.12 + Math.abs(off) * 1.5;
+      if (score < pickScore) { pickScore = score; pick = pt; pick.v0 = v0; }
+    }
+  }
+  if (!pick) { pick = clampToPitch({ x: anchor.x + rx * lead, y: anchor.y + ry * lead }, 2); pick.v0 = throughV0(m, mate, sx, sy, pick); }
+  // Execution: how far off the spot it ends up (direction and length) comes from his passing,
+  // pressure and body shape; overhit balls are wilder too.
+  const err = kickError(m, p, Math.atan2(pick.y - sy, pick.x - sx), p.a.pas) * (1 + over * 1.5);
+  let d = Math.hypot(pick.x - sx, pick.y - sy);
+  const a = Math.atan2(pick.y - sy, pick.x - sx) + gauss(m.rand) * err * 0.035 * (2 - skill);
+  const len = 1 + gauss(m.rand) * err * (0.03 + (1 - skill) * 0.1);
+  if (plan.chip) {
+    // Lofted to drop on the spot and run on into his stride.
+    d = Math.max(4, d * len);
+    const Tf = chipTime(m, p, sx, sy, { x: sx + Math.cos(a) * d, y: sy + Math.sin(a) * d });
+    const hs = airSpeedFor(d, Tf) * (1 + over * 0.15);
+    const tx = sx + Math.cos(a) * d, ty = sy + Math.sin(a) * d;
+    const z0 = b.z > 0.2 ? b.z : PHYS.BALL_R;
+    m.kickBall(p, Math.cos(a) * hs, Math.sin(a) * hs, launchVz(0, Tf, z0), { receiver: mate ? mate.id : -1, target: { x: tx, y: ty }, noOffside, power: plan.power, kind: 'pass', eta: Tf, urgent: true, back: 0.45 });
+    if (mate) { const at = chipRace(m, p, mate, sx, sy, { x: tx, y: ty }, Tf).at; mate.runTo = { x: at.x, y: at.y, t: Tf + 1.5 }; }
+    return;
+  }
+  const v0 = Math.min(30, pick.v0 * len + over * 4);
+  const tx = sx + Math.cos(a) * d * len, ty = sy + Math.sin(a) * d * len;
+  m.kickBall(p, Math.cos(a) * v0, Math.sin(a) * v0, 0, { receiver: mate ? mate.id : -1, target: { x: tx, y: ty }, noOffside, power: plan.power, kind: 'pass', eta: groundTimeFor(d, v0), urgent: true });
+  if (mate) mate.runTo = { x: tx, y: ty, t: 3 };
 }
 
 // The wide quarters near the byline: outside the width of the box (give or take), in the last
@@ -279,44 +420,7 @@ export function executeKick(m, p, plan) {
   const mate = plan.mate >= 0 ? m.players[plan.mate] : null;
   let tx, ty;
 
-  if (plan.type === 'through') {
-    // Into space goal-side of the runner, for him to run onto: mostly straight at the opposition
-    // goal line, angled a little toward goal and the stick. The gauge sets how far ahead of him
-    // it goes, from about 3 m (into his stride) to 18 m (a race in behind).
-    const anchor = mate || { x: sx + Math.cos(plan.ang) * 14, y: sy + Math.sin(plan.ang) * 14, vx: 0, vy: 0 };
-    const gx = T.dir * HL - anchor.x, gy = clamp(-anchor.y, -GOAL_HW * 3, GOAL_HW * 3);
-    const gl = Math.hypot(gx, gy) || 1;
-    let rx = T.dir * 1.0 + (gx / gl) * 0.6 + Math.cos(plan.ang) * 0.25;
-    let ry = (gy / gl) * 0.6 + Math.sin(plan.ang) * 0.25;
-    const rl = Math.hypot(rx, ry) || 1; rx /= rl; ry /= rl;
-    let lead = 3 + plan.power * 15;
-    const room = (T.dir * HL - 3 - anchor.x) * T.dir; // don't play it out over the goal line
-    if (rx * T.dir > 0.1) lead = Math.max(1.5, Math.min(lead, room / (rx * T.dir)));
-    // The gauge's spot, unless an opponent would get there first or cut it out on the way: then
-    // the nearest spot (shorter, or angled off) that the runner wins.
-    const ra = Math.atan2(ry, rx);
-    let pick = null, pickScore = Infinity;
-    for (const f of [1, 0.8, 1.2, 0.6, 0.4, 3 / lead, 1.5 / lead]) {
-      for (const off of [0, -0.3, 0.3, -0.6, 0.6]) {
-        const L = Math.max(1.5, lead * f);
-        const pt = clampToPitch({ x: anchor.x + Math.cos(ra + off) * L, y: anchor.y + Math.sin(ra + off) * L }, 2);
-        if ((pt.x - anchor.x) * T.dir < -0.5) continue; // never behind the runner
-        const v0 = throughV0(m, mate, sx, sy, pt);
-        const risk = throughRisk(m, p, mate, sx, sy, pt, v0);
-        const score = risk * 10 + Math.abs(L - lead) * 0.12 + Math.abs(off) * 1.5;
-        if (score < pickScore) { pickScore = score; pick = pt; pick.v0 = v0; }
-      }
-    }
-    if (!pick) { pick = clampToPitch({ x: anchor.x + rx * lead, y: anchor.y + ry * lead }, 2); pick.v0 = throughV0(m, mate, sx, sy, pick); }
-    tx = pick.x; ty = pick.y;
-    const d = Math.hypot(tx - sx, ty - sy);
-    const v0 = pick.v0;
-    const err = kickError(m, p, Math.atan2(ty - sy, tx - sx), p.a.pas) * 0.035;
-    const a = Math.atan2(ty - sy, tx - sx) + gauss(m.rand) * err;
-    m.kickBall(p, Math.cos(a) * v0, Math.sin(a) * v0, 0, { receiver: mate ? mate.id : -1, target: { x: tx, y: ty }, noOffside, power: plan.power, kind: 'pass', eta: groundTimeFor(d, v0), urgent: true });
-    if (mate) mate.runTo = { x: tx, y: ty, t: 3 };
-    return;
-  }
+  if (plan.type === 'through') return throughBall(m, p, plan, mate, sx, sy, noOffside);
 
   if (plan.type === 'lob') {
     let d;
@@ -550,7 +654,11 @@ export function tryTackle(m, d, c) {
   const loose = clamp(c.touchExt / 0.45, 0, 1);
   const defSkill = d.role === 'GK' ? d.a.gk : d.a.def;
   const behind = tackleFromBehind(m, d, c);
-  let p = 0.34 + (defSkill - c.a.dri) * 0.008 + loose * 0.3 + (front > 0.3 ? 0.08 : 0) + m.tackleBonus(d.team);
+  // A man standing on the ball isn't protecting it by running with it: easier to nick it off him.
+  const still = 1 - clamp(Math.hypot(c.vx, c.vy) / 3, 0, 1);
+  let p = 0.36 + (defSkill - c.a.dri) * 0.005 + loose * 0.3 + (front > 0.3 ? 0.08 : 0) + still * 0.14 + m.tackleBonus(d.team);
+  // Each failed challenge on the same man wears him down: no long runs of bad luck.
+  p += Math.min(0.2, (c.shieldN || 0) * 0.06);
   if (c.sprintT > 0.3) p += 0.05;
   if (behind) p -= 0.1;
   p *= 1 - clamp(dist - 1.0, 0, 0.6) * 0.6; // stretching for it
@@ -572,6 +680,7 @@ export function tryTackle(m, d, c) {
     return true;
   }
   d.slowT = 0.2;
+  c.shieldN = (c.shieldN || 0) + 1;
   return false;
 }
 

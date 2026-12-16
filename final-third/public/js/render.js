@@ -1,7 +1,8 @@
 // Canvas renderer: a broadcast-style side camera with true perspective, drawn in 2D.
 // Everything is rendered from decoded snapshots, so local and online play look identical.
 
-import { PITCH, PHASE, ANIM } from '../shared/constants.js';
+import { PITCH, PHASE, ANIM, BTN } from '../shared/constants.js';
+import { THROUGH_FULL } from '../shared/sim/actions.js';
 import { clamp } from '../shared/util.js';
 import { pose, ik, BONES } from './figure.js';
 
@@ -550,6 +551,11 @@ export class Renderer {
       grad.addColorStop(0, '#facc15'); grad.addColorStop(0.7, '#f97316'); grad.addColorStop(1, '#ef4444');
       ctx.fillStyle = grad;
       ctx.fillRect(gx, gy, w * pw, h);
+      if (ui.gauge.btn === BTN.THROUGH) {
+        // Past this mark a through ball is overhit.
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(gx + w * THROUGH_FULL - 1, gy - 2, 2, h + 4);
+      }
     }
   }
 

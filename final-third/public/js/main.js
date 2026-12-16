@@ -158,7 +158,8 @@ function throughTarget(s, seat, setup, inp) {
     id: i, team: i < 11 ? 0 : 1, x: p.x, y: p.y, vx: velTrack.vel ? velTrack.vel[i][0] : 0, vy: velTrack.vel ? velTrack.vel[i][1] : 0,
     down: p.anim === ANIM.DOWN, gk: setup.teams[i < 11 ? 0 : 1].players[i % 11].pos === 'GK',
   }));
-  return throughCandidate(players, { id: c, team, x: me.x, y: me.y }, dir, passAngle(me.face, inp.mx || 0, inp.my || 0));
+  const power = Math.min(1, (performance.now() - input.downAt[BTN.THROUGH]) / 1000 / CHARGE_FULL[BTN.THROUGH]);
+  return throughCandidate(players, { id: c, team, x: me.x, y: me.y }, dir, passAngle(me.face, inp.mx || 0, inp.my || 0), power);
 }
 
 // Where the shot will go while □ is held: the same cone the simulation reads on release.

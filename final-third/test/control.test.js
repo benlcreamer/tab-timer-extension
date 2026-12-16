@@ -753,3 +753,89 @@ test('a ball taken travels into the feet rather than jumping there', () => {
   for (let i = 0; i < 15; i++) m.step([N, N]);
   assert.ok(m.ball.z < 0.05, 'settled at his feet');
 });
+
+test('a man standing on the ball is tackled by the CPU within a few seconds', () => {
+  for (let seed = 1; seed <= 12; seed++) {
+    const m = new Match({ home: 'arf', away: 'lvh', minutes: 10, difficulty: 1, humans: [true, false], seed });
+    for (let i = 0; i < 200; i++) m.step([N, N]);
+    m.phase = PHASE.PLAY;
+    const T = m.teams[0], c = m.players[T.cursor], b = m.ball;
+    c.x = 0; c.y = (seed % 3 - 1) * 10; c.vx = c.vy = 0; give(m, c);
+    let arrived = -1, i = 0;
+    for (; i < 60 * 12 && b.owner === c.id && m.teams[1].stats.fouls === 0; i++) {
+      m.step([N, N]);
+      if (arrived < 0 && m.players.some((q) => q.team === 1 && Math.hypot(q.x - b.x, q.y - b.y) < 1.3)) arrived = i;
+    }
+    assert.ok(arrived >= 0 && b.owner !== c.id, `seed ${seed}: still had it after ${(i / 60).toFixed(1)} s`);
+    assert.ok((i - arrived) / 60 < 5, `seed ${seed}: took ${((i - arrived) / 60).toFixed(1)} s once he was closed down`);
+  }
+});
+
+// A through-ball scene: passer with the ball, everyone else parked.
+function throughScene(seed, place) {
+  const m = scene([true, false], seed);
+  const T = m.teams[0], dir = T.dir;
+  const me = m.players[T.players[6]];
+  me.x = -dir * 5; me.y = 0; me.face = Math.atan2(0, dir);
+  give(m, me); T.cursor = me.id;
+  const r = m.players[T.players[9]];
+  const opp = m.teams[1].players.slice(2).map((i) => m.players[i]);
+  // Opponents not placed are out of the way behind the play (the keeper stays in goal).
+  for (const o of opp) { o.x = -dir * 35; }
+  place({ dir, me, r, opp });
+  let shot = null; const kb = m.kickBall.bind(m);
+  m.kickBall = (p, vx, vy, vz, info) => { if (!shot) shot = { ...info.target, vz, receiver: info.receiver }; return kb(p, vx, vy, vz, info); };
+  const play = (power, dx, dy, held = 0) => {
+    m.step([{ mx: dx, my: dy, held, ev: [[BTN.THROUGH, 0, 0]] }, N]);
+    m.step([{ mx: dx, my: dy, held, ev: [[BTN.THROUGH, 1, power]] }, N]);
+    for (let i = 0; i < 40 && !shot; i++) m.step([{ mx: dx, my: dy, held, ev: [] }, N]);
+    return shot;
+  };
+  const outcome = () => { for (let i = 0; i < 360; i++) { m.step([N, N]); if (m.phase !== PHASE.PLAY) return 'dead'; if (m.ball.owner >= 0 && m.ball.owner !== me.id) return m.players[m.ball.owner].team === 0 ? 'mine' : 'opp'; } return 'loose'; };
+  return { m, dir, me, r, play, outcome };
+}
+
+test('a through ball goes into the path of a man running diagonally, not just goal-side of him', () => {
+  let off = 0;
+  for (let seed = 1; seed <= 8; seed++) {
+    const s = throughScene(seed, ({ dir, r }) => { r.x = dir * 6; r.y = -12; r.vx = dir * 4.2; r.vy = 4.2; r.face = Math.atan2(4.2, dir * 4.2); });
+    const rx = s.r.x, ry = s.r.y, va = Math.atan2(s.r.vy, s.r.vx);
+    const t = s.play(0.5, s.dir, -0.6);
+    assert.equal(t.receiver, s.r.id);
+    off += Math.abs(Math.atan2(Math.sin(Math.atan2(t.y - ry, t.x - rx) - va), Math.cos(Math.atan2(t.y - ry, t.x - rx) - va)));
+  }
+  assert.ok(off / 8 < 0.26, `off his line by ${(off / 8 * 57.3).toFixed(0)} degrees on average`);
+});
+
+test('through balls: past 80% of the gauge it is overhit, and a poor passer is less accurate', () => {
+  const spread = (pas, power) => {
+    const ys = []; let lead = 0;
+    for (let seed = 1; seed <= 16; seed++) {
+      const s = throughScene(seed, ({ dir, me, r }) => { me.a.pas = pas; r.x = dir * 8; r.y = 0; });
+      const t = s.play(power, s.dir, 0);
+      ys.push(t.y); lead += (t.x - s.r.x) * s.dir;
+    }
+    const mu = ys.reduce((a, v) => a + v, 0) / ys.length;
+    return { lead: lead / ys.length, sd: Math.sqrt(ys.reduce((a, v) => a + (v - mu) ** 2, 0) / ys.length) };
+  };
+  const good = spread(95, 0.8), poor = spread(55, 0.8), over = spread(95, 1);
+  assert.ok(over.lead > good.lead + 6, `overhit lead ${over.lead.toFixed(1)} m v ${good.lead.toFixed(1)} m`);
+  assert.ok(poor.sd > good.sd * 1.8, `spread ${poor.sd.toFixed(2)} m (passing 55) v ${good.sd.toFixed(2)} m (95)`);
+});
+
+test('L1 + △ chips the through ball over a man in the passing lane', () => {
+  const run = (held) => {
+    let kept = 0, lofted = 0;
+    for (let seed = 1; seed <= 8; seed++) {
+      const s = throughScene(seed, ({ dir, r, opp }) => { r.x = dir * 11.5; r.y = 3; r.vx = dir * 5.5; [-6, 0, 6].forEach((y, k) => { opp[k].x = dir * 12; opp[k].y = y; }); });
+      const t = s.play(0.6, s.dir, 0.15, held);
+      if (t.vz > 3) lofted++;
+      if (s.outcome() === 'mine') kept++;
+    }
+    return { kept, lofted };
+  };
+  const ground = run(0), chip = run(1 << BTN.SWITCH);
+  assert.equal(ground.lofted, 0);
+  assert.equal(chip.lofted, 8);
+  assert.ok(chip.kept > ground.kept + 2, `chipped kept ${chip.kept}/8, along the ground ${ground.kept}/8`);
+});

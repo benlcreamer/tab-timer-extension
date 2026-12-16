@@ -20,7 +20,7 @@ function makePlayer(id, team, idx, pd, form) {
     id, team, idx, name: pd.name, num: pd.num, pos: pd.pos, role: pd.role, a: { ...pd.a },
     home: { fx: form[1], fy: form[2] },
     x: 0, y: 0, vx: 0, vy: 0, face: 0, dvx: 0, dvy: 0, sprint: false,
-    stamina: 1, state: 'normal', stateT: 0, kickCd: 0, tackleCd: 0, slowT: 0, jumpT: 0, jumpT0: 0.45, headT: 0,
+    stamina: 1, state: 'normal', stateT: 0, kickCd: 0, tackleCd: 0, shieldN: 0, slowT: 0, jumpT: 0, jumpT0: 0.45, headT: 0,
     anim: ANIM.IDLE, animT: 0, runPhase: 0, touchPhase: 0, touchExt: 0, sprintT: 0, kickKind: 0,
     pending: null, buffer: null, runTo: null, runT: 0, runTarget: null, decT: 0, possT: 0, holdT: 0,
     savePlan: null, diveDir: 0, diveH: 0, diveDur: 0, diveEl: 0, slideHit: false, humanCtl: false, dribbleSprint: false, spot: null,
@@ -214,8 +214,10 @@ export class Match {
         if (kind === 1) {
           let type = KICK_TYPES[btn];
           if (b.hands && type === 'shoot') type = 'lob';
-          // L1 held as you pass: one-two. He sets off forward once it's played, for a return.
-          if (act.startKick(this, c, type, power, inp.mx, inp.my) && type === 'pass' && ((held >> BTN.SWITCH) & 1) && !b.hands) c.oneTwo = 'pending';
+          // L1 held as you pass: one-two (he sets off forward once it's played, for a return).
+          // L1 held on a through ball: chipped over the top.
+          const l1 = !!((held >> BTN.SWITCH) & 1);
+          if (act.startKick(this, c, type, power, inp.mx, inp.my, { chip: l1 }) && type === 'pass' && l1 && !b.hands) c.oneTwo = 'pending';
         }
         continue;
       }
@@ -228,7 +230,7 @@ export class Match {
       if (b.owner < 0) {
         const locked = this.crossLocked(t, c);
         const incoming = locked || b.receiver === c.id || this.chaser[t] === c.id || Math.hypot(b.x - c.x, b.y - c.y) < 3.5;
-        if (kind === 1 && incoming) c.buffer = { type: KICK_TYPES[btn], power, dx: inp.mx, dy: inp.my, ttl: locked ? 2.2 : 1.2 };
+        if (kind === 1 && incoming) c.buffer = { type: KICK_TYPES[btn], power, dx: inp.mx, dy: inp.my, ttl: locked ? 2.2 : 1.2, chip: !!((held >> BTN.SWITCH) & 1) };
         else if (kind === 0 && btn === BTN.LOB && !incoming && this.possTeam !== t && c.state === 'normal') {
           act.startSlide(this, c, this.slideAngle(c, inp));
         }
@@ -658,6 +660,7 @@ export class Match {
     b.vx = vx; b.vy = vy; b.vz = vz;
     if (vz > 0 && b.z < 0.02) b.z = 0.02;
     b.spin = info.spin || 0;
+    b.back = info.back || 0; // backspin: pace lost at the first bounce
     b.lastTouch = p.id; b.lastTeam = p.team;
     b.receiver = info.receiver ?? -1;
     b.cross = null;
@@ -710,7 +713,7 @@ export class Match {
     const b = this.ball;
     if (this.checkOffsideTouch(p)) return;
     const T = this.teams[p.team];
-    b.owner = p.id;
+    b.owner = p.id; p.shieldN = 0;
     b.hands = hands || (p.role === 'GK' && ai.inOwnBox(T, b.x, b.y) && b.lastTeam !== p.team);
     b.receiver = -1; b.vz = 0; b.inNet = 0; b.cross = null;
     b.lastTouch = p.id; b.lastTeam = p.team;
@@ -732,7 +735,7 @@ export class Match {
     const O = this.teams[1 - p.team];
     const bf = p.buffer;
     p.buffer = null;
-    if (bf && !b.hands) act.startKick(this, p, bf.type, bf.power, bf.dx, bf.dy, { first: true });
+    if (bf && !b.hands) act.startKick(this, p, bf.type, bf.power, bf.dx, bf.dy, { first: true, chip: bf.chip });
   }
 
   flagOffside(p) {

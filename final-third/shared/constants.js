@@ -30,7 +30,8 @@ export const PHYS = Object.freeze({
 export const BTN = Object.freeze({ PASS: 0, LOB: 1, SHOOT: 2, THROUGH: 3, SWITCH: 4, SPRINT: 5 });
 export const BTN_COUNT = 6;
 // Seconds of holding needed to fill the power gauge.
-export const CHARGE_FULL = Object.freeze([0.85, 0.95, 1.0, 0.85, 1, 1]);
+// Seconds to fill each gauge. ✕'s value is only used for stepping out the pass target by hold length.
+export const CHARGE_FULL = Object.freeze([0.85, 0.7, 0.7, 0.65, 1, 1]);
 
 export const PHASE = Object.freeze({ KICKOFF: 0, PLAY: 1, DEAD: 2, RESTART: 3, GOAL: 4, HALFTIME: 5, FULLTIME: 6 });
 
