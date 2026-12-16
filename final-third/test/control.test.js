@@ -1106,3 +1106,34 @@ test('a side-foot pass across the body: to his right with the left foot, to his 
   assert.equal(foot(0.9), 1, 'to his right: left foot');
   assert.equal(foot(-0.9), 0, 'to his left: right foot');
 });
+
+test('R1 + □ chips the keeper: it pays when he is off his line, not when he is on it; R1 alone is not sprint', () => {
+  const run = (chip, gkOut, dist) => {
+    let goals = 0;
+    for (let seed = 1; seed <= 12; seed++) {
+      const m = scene([true, false], seed);
+      const T = m.teams[0], dir = T.dir, c = m.players[T.players[9]];
+      for (const p of m.players) if (p.role !== 'GK') p.x = -dir * 40;
+      c.x = dir * (PITCH.HL - dist); c.y = (seed % 3 - 1) * 2; c.face = dir > 0 ? 0 : Math.PI; give(m, c); T.cursor = c.id;
+      const gk = m.players[m.teams[1].keeper]; gk.x = dir * (PITCH.HL - gkOut); gk.y = 0;
+      const held = chip ? 1 << BTN.R1 : 0;
+      m.step([{ mx: dir, my: 0, held, ev: [[BTN.SHOOT, 0, 0]] }, N]);
+      m.step([{ mx: dir, my: 0, held, ev: [[BTN.SHOOT, 1, 0.45]] }, N]);
+      for (let i = 0; i < 360 && m.phase === PHASE.PLAY; i++) m.step([N, N]);
+      if (T.score) goals++;
+    }
+    return goals;
+  };
+  const offChip = run(true, 7, 18), offShot = run(false, 7, 18);
+  assert.ok(offChip >= offShot + 3, `keeper 7 m off his line: chip ${offChip}/12, shot ${offShot}/12`);
+  const onChip = run(true, 0.5, 14), onShot = run(false, 0.5, 14);
+  assert.ok(onChip <= onShot, `keeper on his line: chip ${onChip}/12, shot ${onShot}/12`);
+  // R1 held while running is not a sprint.
+  const m = scene([true, false]);
+  const T = m.teams[0], c = m.players[T.players[9]];
+  c.x = 0; c.y = 0; T.cursor = c.id;
+  for (let i = 0; i < 90; i++) m.step([{ mx: T.dir, my: 0, held: 1 << BTN.R1, ev: [] }, N]);
+  const withR1 = Math.hypot(c.vx, c.vy);
+  for (let i = 0; i < 90; i++) m.step([{ mx: T.dir, my: 0, held: 1 << BTN.SPRINT, ev: [] }, N]);
+  assert.ok(Math.hypot(c.vx, c.vy) > withR1 + 1, `R1 ${withR1.toFixed(1)} m/s, sprint ${Math.hypot(c.vx, c.vy).toFixed(1)} m/s`);
+});

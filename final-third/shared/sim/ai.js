@@ -374,7 +374,7 @@ export function carrier(m, p) {
     p.decT = m.decisionInterval(p.team) * (0.75 + m.rand() * 0.5);
     const c = decide(m, p);
     if (c.type !== 'dribble') {
-      if (act.startKick(m, p, c.type, c.power, c.dx || 0, c.dy || 0, { mate: c.mate, target: c.target })) return;
+      if (act.startKick(m, p, c.type, c.power, c.dx || 0, c.dy || 0, { mate: c.mate, target: c.target, chipShot: c.chipShot })) return;
     }
     p.dribbleSprint = !!c.sprint;
   }
@@ -479,6 +479,11 @@ function decide(m, p) {
     const ty = (gk.y > 0 ? -1 : 1) * (0.3 + m.rand() * 0.6) * GOAL_HW;
     const ax = gx - p.x, ay = ty - p.y, al = Math.hypot(ax, ay) || 1;
     opts.push({ type: 'shoot', score: xg * 1.3 + (dG < 12 ? 0.25 : 0) - 0.05, power: clamp(0.42 + dG * 0.006 + gauss(m.rand) * 0.05, 0.32, 0.74), dx: ax / al, dy: ay / al });
+    // Keeper well off his line: chip him.
+    const gkOut = Math.abs(gx - gk.x);
+    if (gkOut > 5 && dG > 10 && dG < 26 && Math.hypot(gk.x - p.x, gk.y - p.y) > 4) {
+      opts.push({ type: 'shoot', chipShot: true, score: 0.3 + Math.min(gkOut - 5, 6) * 0.06 - dG * 0.004, power: 0.3 + m.rand() * 0.3, dx: ax / al, dy: ay / al });
+    }
   }
 
   // Passes
@@ -579,6 +584,22 @@ function planSave(m, gk, T, cross) {
   const diveSpeed = 3.7 + g * 0.012;
   const maxDive = 2.35 + g * 0.008;
   const reach = tAvail > 0 ? Math.min(maxDive, 0.9 + diveSpeed * tAvail) : 0.7;
+  // Over his head where he stands (a chip, a looping header): he has to turn and get back to where
+  // it drops within his reach, backpedalling slower than he sprints, and claw it away or, now and
+  // then, catch it over his shoulder.
+  const gkReach = 2.35 + g * 0.006;
+  const behind = b.x * toward > kx + 0.3; // already past him
+  if (!(m.penalty && m.penalty.active) && (pt.z > gkReach || behind)) {
+    let back = null;
+    for (const s of m.ballPath) if ((behind || s.t > pt.t) && s.x * toward >= kx + 0.3 && s.x * toward <= HL - 0.1 && s.z <= gkReach) { back = s; break; }
+    if (!back) { gk.savePlan = null; return; }
+    const dist = Math.hypot(back.x - gk.x, back.y - gk.y);
+    const tNeed = reaction + 0.3 + Math.max(0, dist - 1.2) / (4.2 + g * 0.01);
+    const margin = back.t - tNeed;
+    const ok = margin > 0 && m.rand() < clamp(0.3 + margin * 0.7 + (g - 70) * 0.01, 0.08, 0.8);
+    gk.savePlan = { t: back.t, x: back.x, y: back.y, z: back.z, success: ok, catch: ok && m.rand() < 0.3, seq: m.touchSeq, aimAt: back.y, reach, dive: false, retreat: true, diveDur: 0.3 };
+    return;
+  }
   let success, aimAt = pt.y;
   if (m.penalty && m.penalty.active) {
     // CPU keepers sometimes read the taker; human keepers dive where the stick was held.
@@ -610,6 +631,14 @@ function planSave(m, gk, T, cross) {
 // couple of metres a second), and go only in the last moment, so the dive itself is short and
 // sharp rather than a long slide across the six-yard box.
 function keeperSet(m, gk, plan) {
+  if (plan.retreat) {
+    // Back-pedalling toward where it drops, eyes on the ball.
+    const dx = plan.x - gk.x, dy = plan.y - gk.y, d = Math.hypot(dx, dy) || 1;
+    const sp = Math.min(4.2 + gk.a.gk * 0.01, d * 3);
+    gk.dvx = (dx / d) * sp; gk.dvy = (dy / d) * sp;
+    gk.face = Math.atan2(m.ball.y - gk.y, m.ball.x - gk.x);
+    return;
+  }
   if (plan.dive && plan.t <= plan.diveDur + 0.02) { startDive(m, gk, plan); return; }
   const tx = plan.x, ty = plan.dive ? plan.aimAt : plan.y;
   if (!plan.dive) { seek(gk, tx, ty, { sprint: true, arrive: false }); return; }

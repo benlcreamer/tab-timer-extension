@@ -21,7 +21,8 @@ export class TouchPad {
       <div class="tp-zone"><div class="tp-base"></div><div class="tp-knob"></div></div>
       <div class="tp-face">${FACE.map((f) => `<button class="tp-btn ${f.cls}" data-b="${f.b}" aria-label="${f.name}">${f.label}</button>`).join('')}</div>
       <button class="tp-btn tp-sh l1" data-b="${BTN.SWITCH}" aria-label="Switch player">L1</button>
-      <button class="tp-btn tp-sh r1" data-b="${BTN.SPRINT}" aria-label="Sprint">R1</button>
+      <button class="tp-btn tp-sh r1" data-b="${BTN.SPRINT}" aria-label="Sprint">R2</button>
+      <button class="tp-btn tp-sh rmod" data-b="${BTN.R1}" aria-label="Chip shot (hold with shoot)">R1</button>
       <button class="tp-btn tp-sh knock" aria-label="Knock the ball ahead">⇥</button>
       <button class="tp-pause" aria-label="Pause">❚❚</button>
       <div class="tp-rotate">Turn your phone sideways for a wider view</div>`;

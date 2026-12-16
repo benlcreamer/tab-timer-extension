@@ -216,7 +216,7 @@ export class Match {
         if (owner && owner.id === c.id && this.phase === PHASE.PLAY) act.knockOn(this, c, kind === 1 ? c.face : power * Math.PI * 2);
         continue;
       }
-      if (btn > BTN.THROUGH) continue;
+      if (btn > BTN.THROUGH) continue; // sprint and R1 are held, not pressed
       const c = this.players[T.cursor];
       // A button pressed while defending (holding ✕ to press, say) does nothing when it's let go
       // after you've won the ball: playing it needs a fresh press.
@@ -229,8 +229,9 @@ export class Match {
           // L1 held as you pass: one-two (he sets off forward once it's played, for a return).
           // L1 held on a through ball: chipped over the top.
           const l1 = !!((held >> BTN.SWITCH) & 1);
+          const r1 = !!((held >> BTN.R1) & 1);
           if (l1 && T.l1) T.l1.used = true;
-          if (act.startKick(this, c, type, power, inp.mx, inp.my, { chip: l1 }) && type === 'pass' && l1 && !b.hands) c.oneTwo = 'pending';
+          if (act.startKick(this, c, type, power, inp.mx, inp.my, { chip: l1, chipShot: r1 }) && type === 'pass' && l1 && !b.hands) c.oneTwo = 'pending';
         }
         continue;
       }
@@ -243,7 +244,7 @@ export class Match {
       if (b.owner < 0) {
         const locked = this.crossLocked(t, c);
         const incoming = locked || b.receiver === c.id || this.chaser[t] === c.id || Math.hypot(b.x - c.x, b.y - c.y) < 3.5;
-        if (kind === 1 && incoming) c.buffer = { type: KICK_TYPES[btn], power, dx: inp.mx, dy: inp.my, ttl: locked ? 2.2 : 1.2, chip: !!((held >> BTN.SWITCH) & 1) };
+        if (kind === 1 && incoming) c.buffer = { type: KICK_TYPES[btn], power, dx: inp.mx, dy: inp.my, ttl: locked ? 2.2 : 1.2, chip: !!((held >> BTN.SWITCH) & 1), chipShot: !!((held >> BTN.R1) & 1) };
         else if (kind === 0 && btn === BTN.LOB && !incoming && this.possTeam !== t && c.state === 'normal') {
           act.startSlide(this, c, this.slideAngle(c, inp));
         }
@@ -785,7 +786,7 @@ export class Match {
     const O = this.teams[1 - p.team];
     const bf = p.buffer;
     p.buffer = null;
-    if (bf && !b.hands) act.startKick(this, p, bf.type, bf.power, bf.dx, bf.dy, { first: true, chip: bf.chip });
+    if (bf && !b.hands) act.startKick(this, p, bf.type, bf.power, bf.dx, bf.dy, { first: true, chip: bf.chip, chipShot: bf.chipShot });
   }
 
   flagOffside(p) {

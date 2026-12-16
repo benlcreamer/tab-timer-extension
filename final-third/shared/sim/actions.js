@@ -135,7 +135,7 @@ export function startKick(m, p, type, power, dx, dy, opts = {}) {
   if (p.pending || m.ball.owner !== p.id) return false;
   power = clamp(power, 0, 1);
   const ang = inputAngle(p, dx, dy);
-  const plan = { type, power, ang, dx, dy, first: !!opts.first, restart: opts.restart || null, mate: -1, chip: type === 'through' && !!opts.chip };
+  const plan = { type, power, ang, dx, dy, first: !!opts.first, restart: opts.restart || null, mate: -1, chip: type === 'through' && !!opts.chip, chipShot: type === 'shoot' && !!opts.chipShot && opts.restart !== 'penalty' };
 
   if (type === 'pass' || type === 'through' || type === 'lob') {
     const mode = type === 'lob' ? 'lob' : type;
@@ -159,7 +159,7 @@ export function startKick(m, p, type, power, dx, dy, opts = {}) {
   plan.kickAng = kickAng;
   // How it's struck (for the animation) and with which foot.
   const dMate = plan.mate >= 0 ? Math.hypot(m.players[plan.mate].x - p.x, m.players[plan.mate].y - p.y) : 14;
-  plan.vis = plan.type === 'shoot' ? (m.ball.z > 0.35 ? STRIKE.VOLLEY : plan.power < 0.4 && !opts.restart ? STRIKE.SIDE : STRIKE.LACES)
+  plan.vis = plan.chipShot ? STRIKE.CHIP : plan.type === 'shoot' ? (m.ball.z > 0.35 ? STRIKE.VOLLEY : plan.power < 0.4 && !opts.restart ? STRIKE.SIDE : STRIKE.LACES)
     : plan.type === 'cross' ? STRIKE.WHIP
     : plan.type === 'lob' ? (m.ball.hands && p.role === 'GK' ? STRIKE.VOLLEY : STRIKE.LOFT)
     : plan.type === 'through' ? (plan.chip ? STRIKE.CHIP : plan.power > 0.5 ? STRIKE.DRIVEN : STRIKE.SIDE)
@@ -570,7 +570,49 @@ function cross(m, p, plan, noOffside) {
 }
 
 // Shooting: power sets pace and height (too much and it flies over), the stick picks a side.
+// Chip shot (R1 + □): lofted over the keeper to drop under the bar. The arc is the flattest that
+// clears him (about 3.4 m up where he stands, out of his reach, if he's off his line) and comes down at the goal at
+// a height set by the gauge: soft drops it in at about 1.4 m, more toward the bar, overhit and
+// it's over. Shooting skill, pressure and body shape set how far off it ends up.
+function chipShot(m, p, plan) {
+  const T = m.teams[p.team], b = m.ball;
+  const gx = T.dir * HL;
+  const O = m.teams[1 - p.team];
+  const gk = O.keeper >= 0 ? m.players[O.keeper] : null;
+  let aimY = plan.aimY != null ? plan.aimY : (m.rand() - 0.5) * 2;
+  const err = kickError(m, p, Math.atan2(aimY - b.y, gx - b.x), p.a.sho) * (plan.first ? 1.25 : 1) * (m.isHuman(p.team) ? 1 : 2.2);
+  const distG = Math.hypot(gx - b.x, aimY - b.y);
+  aimY += gauss(m.rand) * (0.25 + distG * 0.045) * err;
+  const tx = gx + T.dir * 0.4, ty = aimY;
+  const d = Math.hypot(tx - b.x, ty - b.y);
+  const over = Math.max(0, plan.power - 0.85) * 6;
+  const hz = Math.max(0.6, 1.4 + plan.power * 0.85 + over + gauss(m.rand) * 0.25 * err); // height at the goal line
+  // Where the keeper is along the ball's line.
+  let dk = 0;
+  if (gk) {
+    const ux = (tx - b.x) / d, uy = (ty - b.y) / d;
+    dk = clamp((gk.x - b.x) * ux + (gk.y - b.y) * uy, 0, d - 0.5);
+  }
+  const z0 = Math.max(b.z, PHYS.BALL_R), g = PHYS.G;
+  let Tf = 0.9;
+  const maxT = 1.2 + d * 0.035; // no higher than a real chip: a keeper on his line can't be cleared
+  for (; Tf < maxT; Tf += 0.05) {
+    const vz = launchVz(hz, Tf, z0);
+    const tk = dk < 1 ? 0 : airTimeFor(dk, airSpeedFor(d, Tf)); // air drag slows it: he's reached later
+    if (dk < 1 || !isFinite(tk) || z0 + vz * tk - 0.5 * g * tk * tk >= 3.4) break;
+  }
+  Tf *= 1 + gauss(m.rand) * 0.04 * err;
+  const hs = airSpeedFor(d, Tf);
+  const vz = launchVz(hz, Tf, z0);
+  const a = Math.atan2(ty - b.y, tx - b.x) + gauss(m.rand) * 0.01 * err;
+  m.kickBall(p, Math.cos(a) * hs, Math.sin(a) * hs, vz, { receiver: -1, power: plan.power, kind: 'shot' });
+  T.stats.shots++;
+  m.lastShot = { team: p.team, by: p.id, onTarget: Math.abs(aimY) < GOAL_HW && hz < PITCH.GOAL_H, chip: true };
+  m.say('Chip shot — ' + p.name);
+}
+
 function shoot(m, p, plan) {
+  if (plan.chipShot) return chipShot(m, p, plan);
   const T = m.teams[p.team];
   const b = m.ball;
   const gx = T.dir * HL;

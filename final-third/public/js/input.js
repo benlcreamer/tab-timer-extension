@@ -10,20 +10,21 @@ export const LAYOUTS = {
     label: 'WASD + IJKL',
     move: { up: ['KeyW'], down: ['KeyS'], left: ['KeyA'], right: ['KeyD'] },
     // Face buttons mirror the pad: K bottom (✕), L right (○), J left (□), I top (△)
-    btn: { [BTN.PASS]: ['KeyK'], [BTN.LOB]: ['KeyL'], [BTN.SHOOT]: ['KeyJ'], [BTN.THROUGH]: ['KeyI'], [BTN.SWITCH]: ['KeyU', 'KeyQ'], [BTN.SPRINT]: ['KeyO', 'ShiftLeft', 'Space'] },
+    btn: { [BTN.PASS]: ['KeyK'], [BTN.LOB]: ['KeyL'], [BTN.SHOOT]: ['KeyJ'], [BTN.THROUGH]: ['KeyI'], [BTN.SWITCH]: ['KeyU', 'KeyQ'], [BTN.SPRINT]: ['ShiftLeft', 'Space'], [BTN.R1]: ['KeyO'] },
     // Right stick: tap a direction to knock the ball ahead that way.
     knock: { up: ['ArrowUp'], down: ['ArrowDown'], left: ['ArrowLeft'], right: ['ArrowRight'] },
   },
   arrows: {
     label: 'Arrows + ASDW',
     move: { up: ['ArrowUp'], down: ['ArrowDown'], left: ['ArrowLeft'], right: ['ArrowRight'] },
-    btn: { [BTN.PASS]: ['KeyS'], [BTN.LOB]: ['KeyD'], [BTN.SHOOT]: ['KeyA'], [BTN.THROUGH]: ['KeyW'], [BTN.SWITCH]: ['KeyQ'], [BTN.SPRINT]: ['ShiftLeft', 'KeyE'] },
+    btn: { [BTN.PASS]: ['KeyS'], [BTN.LOB]: ['KeyD'], [BTN.SHOOT]: ['KeyA'], [BTN.THROUGH]: ['KeyW'], [BTN.SWITCH]: ['KeyQ'], [BTN.SPRINT]: ['ShiftLeft'], [BTN.R1]: ['KeyE'] },
     knock: { up: ['KeyI'], down: ['KeyK'], left: ['KeyJ'], right: ['KeyL'] },
   },
 };
 
 // Standard Gamepad mapping (DualShock / DualSense / Xbox): 0 ✕/A, 1 ○/B, 2 □/X, 3 △/Y, 4 L1, 5 R1, 7 R2.
-const PAD_BTN = { [BTN.PASS]: [0], [BTN.LOB]: [1], [BTN.SHOOT]: [2], [BTN.THROUGH]: [3], [BTN.SWITCH]: [4], [BTN.SPRINT]: [5, 7] };
+// Sprint is R2 only; R1 is the chip-shot modifier.
+const PAD_BTN = { [BTN.PASS]: [0], [BTN.LOB]: [1], [BTN.SHOOT]: [2], [BTN.THROUGH]: [3], [BTN.SWITCH]: [4], [BTN.SPRINT]: [7], [BTN.R1]: [5] };
 
 export class InputController {
   constructor() {
@@ -165,11 +166,12 @@ export function controlsHelp(layoutId) {
     ['Move', mv, 'Left stick'],
     ['Pass: tap = nearest, hold = further  ·  Pressure', k(BTN.PASS), '✕'],
     ['Lofted pass / Cross (short = near post, long = back post)  ·  Slide tackle', k(BTN.LOB), '○'],
-    ['Shoot (hold for power, stick aims)  ·  Teammate pressure', k(BTN.SHOOT), '□'],
+    ['Shoot (hold for power, stick aims)  ·  + R1 chip shot  ·  Teammate pressure', k(BTN.SHOOT), '□'],
+    ['Chip-shot modifier (hold with □)', k(BTN.R1), 'R1'],
     ['Through ball  ·  + L1 chipped  ·  Keeper rush', k(BTN.THROUGH), '△'],
     ['Switch player  ·  on the ball: call a run  ·  + ✕ one-two', k(BTN.SWITCH), 'L1'],
     ['Knock it ahead and run onto it', (L.knock ? [L.knock.up, L.knock.left, L.knock.down, L.knock.right].map((c) => c[0].replace('Key', '').replace('Arrow', '')).join(' ') : ''), 'R stick flick'],
-    ['Sprint', k(BTN.SPRINT), 'R1'],
+    ['Sprint', k(BTN.SPRINT), 'R2'],
     ['Pause', 'Esc / P', 'Options'],
   ];
 }
