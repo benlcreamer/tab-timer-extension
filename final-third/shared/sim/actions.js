@@ -1,7 +1,7 @@
 // On-ball actions: assisted pass targeting, kicks, shots, headers, tackles.
 // Every function takes the Match `m` as first argument and mutates it.
 
-import { PITCH, PHYS, ANIM, BTN, CHARGE_FULL } from '../constants.js';
+import { PITCH, PHYS, ANIM, BTN, CHARGE_FULL, DT } from '../constants.js';
 import { clamp, angDiff, normAng, gauss, segDist } from '../util.js';
 import { groundSpeedFor, groundTimeFor, airSpeedFor, airTimeFor, launchVz } from './physics.js';
 
@@ -588,8 +588,10 @@ export function header(m, p, intent) {
   const ownGoalDist = Math.hypot(-gx - p.x, p.y);
   const skill = (p.a.phy + p.a.sho) / 2;
   if (intent === 'cushion') {
-    // Head it down into your own path.
-    const a = p.face;
+    // Head it down into his own path: the way he's going (for you, the way the stick points),
+    // or the way he faces if he's standing.
+    const want = Math.hypot(p.dvx || 0, p.dvy || 0), sp = Math.hypot(p.vx, p.vy);
+    const a = want > 1 ? Math.atan2(p.dvy, p.dvx) : sp > 1.5 ? Math.atan2(p.vy, p.vx) : p.face;
     m.kickBall(p, Math.cos(a) * 2.2 + p.vx * 0.4, Math.sin(a) * 2.2 + p.vy * 0.4, 0.8, { receiver: p.id, kind: 'touch', noOffside: true });
     p.kickCd = 0.22;
     return;
@@ -682,6 +684,50 @@ export function tryTackle(m, d, c) {
   d.slowT = 0.2;
   c.shieldN = (c.shieldN || 0) + 1;
   return false;
+}
+
+// Keeper going down at a striker's feet: a low dive at the ball. Whether he gets it is settled
+// when his hands reach it (see resolveSmother).
+export function smother(m, gk, c) {
+  if (gk.state !== 'normal' || gk.tackleCd > 0) return false;
+  const b = m.ball;
+  const tx = b.x + c.vx * 0.22, ty = b.y + c.vy * 0.22;
+  const dx = tx - gk.x, dy = ty - gk.y, d = Math.hypot(dx, dy) || 1;
+  const dur = 0.3;
+  const sp = Math.min(7, d / dur + 1);
+  gk.state = 'dive'; gk.diveDur = dur; gk.diveEl = 0; gk.stateT = dur + 0.75;
+  gk.diveH = 0.2;
+  gk.diveDir = Math.sign(dy) || 1;
+  gk.vx = (dx / d) * sp; gk.vy = (dy / d) * sp;
+  gk.face = Math.atan2(dy, dx);
+  gk.smother = { t: dur + 0.12, c: c.id };
+  gk.tackleCd = 1.2;
+  return true;
+}
+
+export function resolveSmother(m, gk) {
+  const s = gk.smother;
+  s.t -= DT;
+  const b = m.ball;
+  if (s.t <= 0 || (b.owner >= 0 && b.owner !== s.c)) { gk.smother = null; return; }
+  // Hands are out ahead of him along the dive.
+  const hx = gk.x + Math.cos(gk.face) * 0.9, hy = gk.y + Math.sin(gk.face) * 0.9;
+  if (Math.hypot(b.x - hx, b.y - hy) > 1.0 || b.z > 0.9) return;
+  gk.smother = null;
+  const c = m.players[s.c];
+  const loose = b.owner === c.id ? clamp(c.touchExt / 0.45, 0, 1) : 1;
+  const slow = 1 - clamp(Math.hypot(c.vx, c.vy) / 7, 0, 1);
+  const p = clamp(0.62 + (gk.a.gk - c.a.dri) * 0.006 + loose * 0.3 + slow * 0.15, 0.3, 0.93);
+  if (m.rand() < p) {
+    m.possess(gk, true, true);
+    m.emit('save'); m.say('save', gk);
+  } else if (m.rand() < 0.5) {
+    // Gets a hand to it but can't hold it.
+    const a = Math.atan2(b.y - gk.y, b.x - gk.x) + gauss(m.rand) * 0.8;
+    const sp = 3 + m.rand() * 3;
+    if (b.owner >= 0) m.releaseBall(gk, Math.cos(a) * sp, Math.sin(a) * sp, 0); else { b.vx = Math.cos(a) * sp; b.vy = Math.sin(a) * sp; }
+    c.kickCd = Math.max(c.kickCd, 0.4);
+  }
 }
 
 export function startSlide(m, p, ang) {

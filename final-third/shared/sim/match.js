@@ -23,7 +23,7 @@ function makePlayer(id, team, idx, pd, form) {
     stamina: 1, state: 'normal', stateT: 0, kickCd: 0, tackleCd: 0, shieldN: 0, slowT: 0, jumpT: 0, jumpT0: 0.45, headT: 0,
     anim: ANIM.IDLE, animT: 0, runPhase: 0, touchPhase: 0, touchExt: 0, sprintT: 0, kickKind: 0,
     pending: null, buffer: null, runTo: null, runT: 0, runTarget: null, decT: 0, possT: 0, holdT: 0,
-    savePlan: null, diveDir: 0, diveH: 0, diveDur: 0, diveEl: 0, slideHit: false, humanCtl: false, dribbleSprint: false, spot: null,
+    savePlan: null, smother: null, diveDir: 0, diveH: 0, diveDur: 0, diveEl: 0, slideHit: false, humanCtl: false, dribbleSprint: false, spot: null,
   };
 }
 
@@ -809,6 +809,7 @@ export class Match {
       }
       if (p.state === 'dive') {
         p.diveEl = (p.diveEl || 0) + DT;
+        if (p.smother) act.resolveSmother(this, p);
         p.x += p.vx * DT; p.y += p.vy * DT;
         // Full stretch through the air; once he's down he skids to a stop.
         const k = p.diveEl < (p.diveDur || 0.4) ? 0.6 : 9;
@@ -1132,16 +1133,15 @@ export class Match {
     const fromMate = b.lastTeam === best.team;
     const wantsShot = best.buffer && best.buffer.type === 'shoot';
     const inOppBox = Math.abs(b.x - T.dir * HL) < PITCH.BOX_D && Math.abs(b.y) < PITCH.BOX_HW;
-    // Below head height a ball is chested or thighed down unless he's asked for something else: any
-    // pass from a teammate, a loose or bouncing ball for the player you control, and a loose ball
-    // for a CPU player outside his own box (inside it he heads it clear).
+    // Nobody heads it away on his own account. Below head height it's chested or thighed down;
+    // higher, it's cushioned down to himself. A button press asks for something else. For a
+    // human's side that holds everywhere; a CPU side still heads clear in its own box and goes for
+    // goal from a cross into yours.
     const inOwnBox = ai.inOwnBox(T, b.x, b.y);
     const hot = Math.hypot(b.vx, b.vy) > 20;
-    const locked = this.crossLocked(best.team, best);
-    const chest = b.z < 1.75 && !best.buffer && !hot && !locked && (
-      (fromMate && !(inOppBox && !best.humanCtl && b.receiver !== best.id && this.rand() < 0.5))
-      || (!fromMate && T.human && T.cursor === best.id)
-      || (!fromMate && !inOwnBox && !this.lastShot));
+    const cpuChest = fromMate ? !(inOppBox && b.receiver !== best.id && this.rand() < 0.5) : !inOwnBox;
+    const cpuCushion = fromMate ? !inOppBox : !inOwnBox;
+    const chest = b.z < 1.75 && !best.buffer && (T.human ? true : !hot && cpuChest && !this.lastShot);
     if (chest) {
       this.controlBall(best);
       return;
@@ -1153,8 +1153,7 @@ export class Match {
       intent = wantsShot ? (far ? 'clear' : 'shoot') : best.buffer.type === 'lob' && far ? 'clear'
         : { ang: Math.hypot(best.buffer.dx, best.buffer.dy) > 0.25 ? Math.atan2(best.buffer.dy, best.buffer.dx) : best.face };
       best.buffer = null;
-    } else if (locked) intent = 'clear';
-    else if ((fromMate && !inOppBox) || (T.human && T.cursor === best.id)) intent = 'cushion'; // no button: cushion it down
+    } else if (T.human || cpuCushion) intent = 'cushion'; // no button: cushion it down to himself
     if (this.lastPass) { if (this.lastPass.team === best.team) T.stats.passesDone++; this.lastPass = null; }
     this.lastShot = null;
     this.possTeam = best.team;
@@ -1165,7 +1164,7 @@ export class Match {
   deadBall(r, opts = {}) {
     const b = this.ball;
     if (b.owner >= 0) { b.owner = -1; b.hands = false; }
-    for (const p of this.players) { p.pending = null; p.buffer = null; p.savePlan = null; p.runT = 0; p.runTo = null; }
+    for (const p of this.players) { p.pending = null; p.buffer = null; p.savePlan = null; p.smother = null; p.runT = 0; p.runTo = null; }
     this.offside = null; this.lastPass = null; this.lastShot = null; this.penalty = null;
     b.receiver = -1;
     this.phase = PHASE.DEAD; this.phaseT = 0;

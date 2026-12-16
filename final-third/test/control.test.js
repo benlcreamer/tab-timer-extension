@@ -764,7 +764,7 @@ test('a man standing on the ball is tackled by the CPU within a few seconds', ()
     let arrived = -1, i = 0;
     for (; i < 60 * 12 && b.owner === c.id && m.teams[1].stats.fouls === 0; i++) {
       m.step([N, N]);
-      if (arrived < 0 && m.players.some((q) => q.team === 1 && Math.hypot(q.x - b.x, q.y - b.y) < 1.3)) arrived = i;
+      if (arrived < 0 && m.players.some((q) => q.team === 1 && Math.hypot(q.x - b.x, q.y - b.y) < 1.6)) arrived = i;
     }
     assert.ok(arrived >= 0 && b.owner !== c.id, `seed ${seed}: still had it after ${(i / 60).toFixed(1)} s`);
     assert.ok((i - arrived) / 60 < 5, `seed ${seed}: took ${((i - arrived) / 60).toFixed(1)} s once he was closed down`);
@@ -838,4 +838,89 @@ test('L1 + △ chips the through ball over a man in the passing lane', () => {
   assert.equal(ground.lofted, 0);
   assert.equal(chip.lofted, 8);
   assert.ok(chip.kept > ground.kept + 2, `chipped kept ${chip.kept}/8, along the ground ${ground.kept}/8`);
+});
+
+test('walking the ball straight at goal, the CPU tackles you from the front rather than fouling you', () => {
+  let tackled = 0, fouls = 0;
+  for (let seed = 1; seed <= 10; seed++) {
+    const m = new Match({ home: 'arf', away: 'lvh', minutes: 10, difficulty: 1, humans: [true, false], seed });
+    for (let i = 0; i < 3600; i++) { m.step([N, N]); if (m.phase === PHASE.PLAY && m.ball.owner >= 0 && m.players[m.ball.owner].team === 0 && m.teams[0].cursor === m.ball.owner) break; }
+    const T = m.teams[0], b = m.ball, f0 = m.teams[1].stats.fouls;
+    for (let t = 0; t < 60 * 25; t++) {
+      const c = m.players[b.owner >= 0 ? b.owner : T.cursor];
+      const dx = T.dir * PITCH.HL - c.x, dy = -c.y, l = Math.hypot(dx, dy) || 1;
+      m.step([{ mx: dx / l, my: dy / l, held: 0, ev: [] }, N]);
+      if (m.phase !== PHASE.PLAY) break;
+      if (b.owner >= 0 && m.players[b.owner].team === 1) { tackled++; break; }
+    }
+    fouls += m.teams[1].stats.fouls - f0;
+  }
+  assert.ok(tackled >= 9, `tackled ${tackled}/10`);
+  assert.ok(fouls <= 1, `fouled ${fouls} times`);
+});
+
+test('a striker walking in on goal: the keeper goes down at his feet and usually gets it', () => {
+  let keeper = 0, goals = 0;
+  for (let seed = 1; seed <= 12; seed++) {
+    const m = scene([true, false], seed);
+    const T = m.teams[0], dir = T.dir;
+    for (const p of m.players) if (p.role !== 'GK') p.x = -dir * 40; // defenders out of the way...
+    // ...but for one on the ground between him and goal, so he isn't "clean through".
+    const fallen = m.players[m.teams[1].players[3]];
+    Object.assign(fallen, { x: dir * 46, y: 1.8, state: 'down', stateT: 30 });
+    const c = m.players[T.players[9]]; c.x = dir * 30; c.y = (seed % 5 - 2) * 3; c.face = dir > 0 ? 0 : Math.PI;
+    give(m, c); T.cursor = c.id;
+    const gk = m.players[m.teams[1].keeper];
+    for (let i = 0; i < 60 * 12; i++) {
+      const dx = dir * PITCH.HL - c.x, dy = -c.y, l = Math.hypot(dx, dy) || 1;
+      m.step([{ mx: dx / l, my: dy / l, held: 0, ev: [] }, N]);
+      if (m.phase !== PHASE.PLAY) { if (T.score) goals++; break; }
+      if (m.ball.owner === gk.id || (m.ball.owner < 0 && m.ball.lastTouch === gk.id)) { keeper++; break; }
+    }
+  }
+  assert.ok(keeper >= 10, `keeper got it ${keeper}/12`);
+  assert.ok(goals <= 1, `walked in ${goals}/12`);
+});
+
+test('nobody heads it away on his own: a dropping ball is taken down, or cushioned if it is high', () => {
+  for (const z0 of [1.3, 2.3]) {
+    const m = scene([true, false]);
+    const T = m.teams[0], d = m.players[T.players[3]];
+    d.x = -T.dir * 42; d.y = 0; d.vx = d.vy = 0; d.face = Math.atan2(0, T.dir); // in his own box
+    const opp = m.players[m.teams[1].players[9]];
+    let kind = null; const kb = m.kickBall.bind(m);
+    m.kickBall = (p, vx, vy, vz, info) => { if (!kind && p.id === d.id) kind = info.kind; return kb(p, vx, vy, vz, info); };
+    // A long ball from the opposition dropping onto him.
+    // Reaches him (6 m at 9 m/s) at about z0.
+    const tt = 6 / 9;
+    Object.assign(m.ball, { owner: -1, x: d.x + T.dir * 6, y: 0, z: z0 + 4.905 * tt * tt, vx: -T.dir * 9, vy: 0, vz: 0, lastTeam: 1, lastTouch: opp.id, receiver: -1 });
+    T.cursor = T.players[9]; // not the man you control
+    let owned = false;
+    for (let i = 0; i < 120 && !owned; i++) { m.step([N, N]); owned = m.ball.owner >= 0 && m.players[m.ball.owner].team === 0; }
+    assert.ok(kind === null || kind === 'touch', `ball at ${z0} m: played as ${kind}`);
+    assert.ok(owned, `ball at ${z0} m: your side keeps it`);
+  }
+});
+
+test('CPU goal kicks: short only into a clear lane, otherwise long to a free man', () => {
+  let kept = 0, n = 0;
+  for (let seed = 1; seed <= 12; seed++) {
+    const m = new Match({ home: ['arf', 'lvh', 'mca', 'nwr'][seed % 4], away: ['lvh', 'mca', 'nwr', 'arf'][seed % 4], minutes: 10, difficulty: 1, humans: [true, false], seed });
+    for (let i = 0; i < 300; i++) m.step([N, N]);
+    m.deadBall({ type: 'goalkick', team: 1, side: -m.teams[1].dir, y: 0 });
+    let kicked = false, kicker = -1, t = 0, res = null;
+    const kb = m.kickBall.bind(m);
+    m.kickBall = (p, vx, vy, vz, info) => { if (!kicked && p.team === 1) { kicked = true; kicker = p.id; } return kb(p, vx, vy, vz, info); };
+    for (let i = 0; i < 60 * 14 && !res; i++) {
+      const T = m.teams[0], c = m.players[T.cursor], b = m.ball;
+      const dx = b.x - c.x, dy = b.y - c.y, l = Math.hypot(dx, dy) || 1;
+      m.step([m.phase === PHASE.PLAY ? { mx: dx / l, my: dy / l, held: (1 << BTN.PASS) | (1 << BTN.SPRINT), ev: [] } : N, N]);
+      if (!kicked) continue;
+      t += 1 / 60;
+      if (b.owner >= 0 && (b.owner !== kicker || t > 1)) res = m.players[b.owner].team === 1 ? 'kept' : 'lost';
+      else if (b.owner < 0 && b.lastTeam === 0) res = 'lost';
+    }
+    n++; if (res === 'kept') kept++;
+  }
+  assert.ok(kept >= 10, `kept ${kept}/${n} with you pressing`);
 });

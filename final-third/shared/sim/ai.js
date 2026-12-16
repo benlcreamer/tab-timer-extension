@@ -242,6 +242,36 @@ export function offBall(m, p) {
   else support(m, p, c, T);
 }
 
+// Closing a carrier down (CPU presser): the same approach as a human holding ✕. Returns whether
+// he is behind the man, where a tackle would go through him.
+function closeDown(m, p, c, T, d) {
+  const b = m.ball;
+  const vmax = sprintSpeed(p);
+  let ti = 0;
+  for (let k = 0; k < 3; k++) {
+    const px = b.x + c.vx * ti, py = b.y + c.vy * ti;
+    ti = Math.min(1, Math.hypot(px - p.x, py - p.y) / vmax);
+  }
+  let tx = b.x + c.vx * ti, ty = b.y + c.vy * ti;
+  if (d > 1.4) {
+    const gx = -T.dir * HL - tx, gy = -ty * 0.4, gl = Math.hypot(gx, gy) || 1;
+    tx += (gx / gl) * 0.7; ty += (gy / gl) * 0.7;
+  }
+  const behind = act.tackleFromBehind(m, p, c);
+  if (behind) {
+    const s = Math.sign((p.x - c.x) * -Math.sin(c.face) + (p.y - c.y) * Math.cos(c.face)) || 1;
+    tx = c.x + c.vx * 0.2 - Math.sin(c.face) * s * 0.9; ty = c.y + c.vy * 0.2 + Math.cos(c.face) * s * 0.9;
+  }
+  seek(p, tx, ty, { sprint: behind || d > 2.5, arrive: false });
+  if (d < 2.4 && !behind) {
+    // Close: no faster than his pace plus a little, so he doesn't overrun the man.
+    const cap = Math.max(jogSpeed(p) * 0.8, Math.hypot(c.vx, c.vy) + 1.5);
+    const vl = Math.hypot(p.dvx, p.dvy);
+    if (vl > cap) { p.dvx *= cap / vl; p.dvy *= cap / vl; }
+  }
+  return behind;
+}
+
 function defend(m, p, c, T) {
   const b = m.ball;
   const human = m.isHuman(T.index);
@@ -251,9 +281,14 @@ function defend(m, p, c, T) {
     const aggressive = !human || T.mateHeld;
     const d = Math.hypot(b.x - p.x, b.y - p.y);
     if (aggressive) {
-      const lead = Math.min(0.35, d / 20);
-      seek(p, b.x + c.vx * lead, b.y + c.vy * lead, { sprint: d > 2.5, arrive: false });
-      if (d < 1.3 && m.rand() < m.tackleRate(T.index) * (Math.hypot(c.vx, c.vy) < 1.5 ? 1.6 : 1) * DT) act.tryTackle(m, p, c);
+      // Against a human on the ball: meet him where he's going, a step goal-side, so the challenge
+      // comes from the front; from behind, go round to his side rather than through him. (CPU
+      // carriers are still chased straight at the ball: their dribbling doesn't yet know how to
+      // take on a man jockeying in front, and CPU-v-CPU games stall into sideways passing.)
+      let behind = false;
+      if (m.isHuman(c.team)) behind = closeDown(m, p, c, T, d);
+      else { const lead = Math.min(0.35, d / 20); seek(p, b.x + c.vx * lead, b.y + c.vy * lead, { sprint: d > 2.5, arrive: false }); }
+      if (d < 1.4 && !behind && m.rand() < m.tackleRate(T.index) * (Math.hypot(c.vx, c.vy) < 1.5 ? 1.6 : 1) * DT) act.tryTackle(m, p, c);
       if (!human && d < 2.4 && d > 1.0 && Math.hypot(c.vx, c.vy) > 5.5 && !inOwnBox(T, b.x, b.y)
         && m.rand() < 0.35 * m.cpuLevel(T.index) * DT) {
         act.startSlide(m, p, Math.atan2(b.y + c.vy * 0.15 - p.y, b.x + c.vx * 0.15 - p.x));
@@ -372,6 +407,12 @@ function dribbleAngle(m, p) {
   return Math.atan2(ay, ax);
 }
 
+function nearestOpponent(m, q) {
+  let best = null, bd = Infinity;
+  for (const id of m.teams[1 - q.team].players) { const o = m.players[id]; const d = Math.hypot(o.x - q.x, o.y - q.y); if (d < bd) { bd = d; best = o; } }
+  return best;
+}
+
 function laneRisk(m, p, tx, ty) {
   const O = m.teams[1 - p.team];
   const d = Math.hypot(tx - p.x, ty - p.y);
@@ -451,7 +492,11 @@ function decide(m, p) {
     if (prog < -5 && fx > 0.55) s -= 0.1;
     opts.push({ type: 'pass', mate: q.id, score: s, power: clamp((d - 5) / 30, 0.1, 1) });
     if (d > 16 && risk > 0.3 && open > 3) {
-      opts.push({ type: 'lob', mate: q.id, score: 0.1 + prog * 0.018 + Math.min(open, 8) * 0.04 - 0.15 + T.style.direct * 0.12, power: clamp((d - 16) / 42, 0, 1) });
+      // A defender within about 10 m of him gets across to attack the ball in the air while it
+      // hangs: only worth it with room to spare, or a clear edge in the air over that man.
+      const marker = nearestOpponent(m, q);
+      const contest = open < 11 && marker ? (11 - open) * 0.06 - (aerialPower(q) - aerialPower(marker)) * 0.006 : 0;
+      opts.push({ type: 'lob', mate: q.id, score: 0.1 + prog * 0.018 + Math.min(open, 8) * 0.04 - 0.15 + T.style.direct * 0.12 - Math.max(0, contest), power: clamp((d - 16) / 42, 0, 1) });
     }
     // Through ball for runners
     if ((q.role === 'FWD' || q.role === 'MID') && qfx > fx - 0.05 && qfx <= T.offLine + 0.004) {
@@ -648,11 +693,16 @@ export function keeper(m, gk) {
       const through = dGoal < 30 && Math.abs(c.y) < 22 && clearRun(m, T, c, gx);
       // Charge and go to ground: when told to (△), when he's close, or when the striker's touch
       // runs away from him.
+      const box = inOwnBox(T, b.x, b.y);
+      // In his box and bearing down on goal, he comes for it whether or not defenders are around.
       const charge = (T.gkRush && m.isHuman(T.index))
-        || (through && (dGk < 3 || dGoal < 9 || (c.touchExt > 0.3 && dGk < 6)));
+        || (through && (dGk < 3 || dGoal < 9 || (c.touchExt > 0.3 && dGk < 6)))
+        || (box && (dGoal < 10 || dGk < 3.5));
       if (charge) {
         const d = seek(gk, b.x, b.y, { sprint: true, arrive: false });
-        if (d < 1.6 && m.rand() < 5 * DT) act.tryTackle(m, gk, c);
+        // Inside the box he goes down at the ball's feet; outside it, a standing challenge.
+        if (box && d < 2.6 && m.rand() < 7 * DT) act.smother(m, gk, c);
+        else if (!box && d < 1.6 && m.rand() < 5 * DT) act.tryTackle(m, gk, c);
         return;
       }
       if (through) { narrowAngle(gk, b, gx, dGoal); return; }
@@ -763,12 +813,29 @@ export function restartDecision(m) {
       return act.startKick(m, p, 'pass', 0.3, 0, 0, { ...o, mate: q.id });
     }
     case 'goalkick': {
-      const short = byOpen(mates.filter((x) => x.role === 'DEF'))[0];
-      if (short && act.nearestOpponentDist(m, short) > 8 && m.rand() > T.style.direct) {
-        return act.startKick(m, p, 'pass', 0.4, 0, 0, { ...o, mate: short.id });
+      // Short only to a man who's free with a clear lane to him (the same test the keeper uses
+      // in open play); otherwise long, to whoever has the most room where it comes down and the
+      // edge in the air over the nearest opponent.
+      let short = null, ss = -Infinity;
+      for (const q of mates) {
+        const d = Math.hypot(q.x - p.x, q.y - p.y);
+        if (d > 32) continue;
+        const sc = act.nearestOpponentDist(m, q) - d * 0.12 - laneRisk(m, p, q.x, q.y) * 6;
+        if (sc > ss) { ss = sc; short = q; }
       }
-      const fwd = byOpen(mates.filter((x) => x.role !== 'DEF'))[0];
-      return act.startKick(m, p, 'lob', 0.8, dir, 0, { ...o, mate: fwd.id });
+      if (short && ss > 3 && m.rand() > T.style.direct * 0.6) return act.startKick(m, p, 'pass', 0.4, 0, 0, { ...o, mate: short.id });
+      const O = m.teams[1 - p.team].players.map((id) => m.players[id]).filter((q) => q.role !== 'GK');
+      let long = null, ls = -Infinity;
+      for (const q of mates) {
+        const d = Math.hypot(q.x - p.x, q.y - p.y);
+        if (d < 22 || d > 62) continue;
+        let near = null, nd = Infinity;
+        for (const r of O) { const e = Math.hypot(r.x - q.x, r.y - q.y); if (e < nd) { nd = e; near = r; } }
+        const sc = Math.min(nd, 9) * 0.6 + (near ? (aerialPower(q) - aerialPower(near)) * 0.06 : 2) - Math.abs(d - 42) * 0.03;
+        if (sc > ls) { ls = sc; long = q; }
+      }
+      long = long || byOpen(mates.filter((x) => x.role !== 'DEF'))[0];
+      return act.startKick(m, p, 'lob', 0.8, dir, 0, { ...o, mate: long.id });
     }
     case 'penalty': {
       return act.startKick(m, p, 'shoot', 0.45 + m.rand() * 0.25, dir, (m.rand() < 0.5 ? -1 : 1) * (m.rand() < 0.25 ? 0 : 1), o);
