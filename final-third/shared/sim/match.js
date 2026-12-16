@@ -218,6 +218,15 @@ export class Match {
       }
       if (btn > BTN.THROUGH) continue; // sprint and R1 are held, not pressed
       const c = this.players[T.cursor];
+      // Modifiers (L1: one-two, chipped through ball; R1: chip shot) count only if they were
+      // already held when the kick button went down; what's held when it's let go doesn't matter.
+      const MODS = (1 << BTN.SWITCH) | (1 << BTN.R1);
+      if (kind === 0) {
+        (T.mods || (T.mods = []))[btn] = held & MODS;
+        if (((held >> BTN.SWITCH) & 1) && T.l1) T.l1.used = true; // L1 is for this kick, not a run call
+      }
+      const mods = kind === 1 && T.mods ? (T.mods[btn] || 0) : 0;
+      if (kind === 1 && T.mods) T.mods[btn] = 0;
       // A button pressed while defending (holding ✕ to press, say) does nothing when it's let go
       // after you've won the ball: playing it needs a fresh press.
       if (kind === 0) (T.armed || (T.armed = []))[btn] = !defending;
@@ -226,11 +235,10 @@ export class Match {
         if (kind === 1) {
           let type = KICK_TYPES[btn];
           if (b.hands && type === 'shoot') type = 'lob';
-          // L1 held as you pass: one-two (he sets off forward once it's played, for a return).
-          // L1 held on a through ball: chipped over the top.
-          const l1 = !!((held >> BTN.SWITCH) & 1);
-          const r1 = !!((held >> BTN.R1) & 1);
-          if (l1 && T.l1) T.l1.used = true;
+          // L1 held as you press pass: one-two (he sets off forward once it's played, for a return).
+          // L1 held as you press through: chipped over the top. R1 held as you press shoot: chip shot.
+          const l1 = !!((mods >> BTN.SWITCH) & 1);
+          const r1 = !!((mods >> BTN.R1) & 1);
           if (act.startKick(this, c, type, power, inp.mx, inp.my, { chip: l1, chipShot: r1 }) && type === 'pass' && l1 && !b.hands) c.oneTwo = 'pending';
         }
         continue;
@@ -244,7 +252,7 @@ export class Match {
       if (b.owner < 0) {
         const locked = this.crossLocked(t, c);
         const incoming = locked || b.receiver === c.id || this.chaser[t] === c.id || Math.hypot(b.x - c.x, b.y - c.y) < 3.5;
-        if (kind === 1 && incoming) c.buffer = { type: KICK_TYPES[btn], power, dx: inp.mx, dy: inp.my, ttl: locked ? 2.2 : 1.2, chip: !!((held >> BTN.SWITCH) & 1), chipShot: !!((held >> BTN.R1) & 1) };
+        if (kind === 1 && incoming) c.buffer = { type: KICK_TYPES[btn], power, dx: inp.mx, dy: inp.my, ttl: locked ? 2.2 : 1.2, chip: !!((mods >> BTN.SWITCH) & 1), chipShot: !!((mods >> BTN.R1) & 1) };
         else if (kind === 0 && btn === BTN.LOB && !incoming && this.possTeam !== t && c.state === 'normal') {
           act.startSlide(this, c, this.slideAngle(c, inp));
         }

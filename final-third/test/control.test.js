@@ -1137,3 +1137,29 @@ test('R1 + □ chips the keeper: it pays when he is off his line, not when he is
   for (let i = 0; i < 90; i++) m.step([{ mx: T.dir, my: 0, held: 1 << BTN.SPRINT, ev: [] }, N]);
   assert.ok(Math.hypot(c.vx, c.vy) > withR1 + 1, `R1 ${withR1.toFixed(1)} m/s, sprint ${Math.hypot(c.vx, c.vy).toFixed(1)} m/s`);
 });
+
+test('modifiers count only if held when the kick button is pressed, not when it is released', () => {
+  const kick = (btn, modBtn, heldAtPress, heldAtRelease) => {
+    const m = scene([true, false]);
+    const T = m.teams[0], dir = T.dir, c = m.players[T.players[9]];
+    c.x = dir * 30; c.y = 0; c.face = dir > 0 ? 0 : Math.PI; give(m, c); T.cursor = c.id;
+    const q = m.players[T.players[8]]; q.x = dir * 40; q.y = 6;
+    let info = null; const kb = m.kickBall.bind(m);
+    m.kickBall = (p, vx, vy, vz, inf) => { if (!info) info = { vz, v: Math.hypot(vx, vy), kind: inf.kind }; return kb(p, vx, vy, vz, inf); };
+    const M = (on) => (on ? 1 << modBtn : 0);
+    m.step([{ mx: dir, my: 0, held: M(heldAtPress) | (1 << btn), ev: [[btn, 0, 0]] }, N]);
+    for (let i = 0; i < 10; i++) m.step([{ mx: dir, my: 0, held: M(heldAtRelease) | (1 << btn), ev: [] }, N]);
+    m.step([{ mx: dir, my: 0, held: M(heldAtRelease), ev: [[btn, 1, 0.5]] }, N]);
+    for (let i = 0; i < 40 && !info; i++) m.step([N, N]);
+    return { info, oneTwo: c.oneTwo };
+  };
+  // R1 + shoot: chip only if R1 was down when □ was pressed.
+  assert.ok(kick(BTN.SHOOT, BTN.R1, true, false).info.v < 18, 'R1 held at press, let go before release: chip');
+  assert.ok(kick(BTN.SHOOT, BTN.R1, false, true).info.v > 20, 'R1 pressed only after: normal shot');
+  // L1 + through: chipped through ball likewise.
+  assert.ok(kick(BTN.THROUGH, BTN.SWITCH, true, false).info.vz > 3, 'L1 held at press: chipped through ball');
+  assert.ok(kick(BTN.THROUGH, BTN.SWITCH, false, true).info.vz < 1, 'L1 pressed only after: along the ground');
+  // L1 + pass: one-two likewise.
+  assert.ok(kick(BTN.PASS, BTN.SWITCH, true, false).oneTwo, 'L1 held at press: one-two');
+  assert.ok(!kick(BTN.PASS, BTN.SWITCH, false, true).oneTwo, 'L1 pressed only after: plain pass');
+});
