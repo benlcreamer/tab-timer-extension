@@ -478,7 +478,7 @@ export class Renderer {
     const arms = [0, 1].map((k) => ik(P.sh[k], P.hands[k], BONES.upper, BONES.fore,
       [P.elbowBend[0], P.elbowBend[1] + (k ? -0.35 : 0.35), P.elbowBend[2]]));
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    const far = cf > 0 ? 1 : 0, near = 1 - far; // index 0 is his left side
+    const far = cf > 0 ? 1 : 0, near = 1 - far; // index 0 is his right side
     const ol = u > 9 ? 'rgba(10,14,20,0.42)' : null; // thin outline for definition at normal zoom
     // A limb segment, tapered from w0 to w1 (metres), with a soft outline.
     const seg = (a, b, w0, col, w1 = w0) => {

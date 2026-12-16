@@ -38,7 +38,7 @@ export function encodeSnapshot(m, events = m.events) {
     else if (anim === ANIM.KICK || anim === ANIM.THROW || anim === ANIM.TACKLE) {
       // Swing progress 0..1: 0 start of the back-lift, 0.5 contact, 1 end of the follow-through
       // (a tackle: 0 the lunge starting, 1 recovered). Thousands: how it's struck (STRIKE);
-      // ten-thousands: the kicking foot (0 left, 1 right).
+      // ten-thousands: the kicking foot (0 his right, 1 his left).
       const pl = q.pending;
       const dur = q.animDur || 0.3;
       const k = anim === ANIM.TACKLE ? 1 - Math.max(0, q.animT) / dur

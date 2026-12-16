@@ -215,7 +215,7 @@ export function pose(p, opt = {}) {
   return P;
 }
 
-// Striking the ball. ex: foot (ten-thousands, 0 left 1 right), style (thousands, STRIKE), progress
+// Striking the ball. ex: foot (ten-thousands, 0 his right 1 his left), style (thousands, STRIKE), progress
 // (0..99: back-lift to 50 = contact, then the follow-through). Each style has its own back-lift,
 // contact and follow-through for the kicking foot, a planted standing foot beside the ball, body
 // lean, arms out for balance and the angle of the foot (side-foot open, laces pointed, chip
@@ -234,10 +234,10 @@ const STYLE = {
 
 function strikePose(p) {
   const v = Math.max(0, p.ex);
-  const kf = Math.floor(v / 10000) ? 1 : 0;                  // kicking foot: 0 left, 1 right
+  const kf = Math.floor(v / 10000) ? 1 : 0;                  // kicking foot: index 0 is his right, 1 his left
   const style = Math.floor(v / 1000) % 10;
   const k = (v % 1000) / 100;
-  const ss = kf === 0 ? 1 : -1;                               // his left is +s
+  const ss = kf === 0 ? 1 : -1;                               // index 0's side is +s (toward the camera when facing up the pitch)
   const side = (q) => [q[0], q[1] * ss, q[2]];
 
   if (style === STRIKE.CHEST || style === STRIKE.THIGH) {

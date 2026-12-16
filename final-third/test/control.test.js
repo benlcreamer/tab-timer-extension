@@ -1051,3 +1051,58 @@ test('at the whistle they walk off toward the tunnel (some jog, most stroll) rat
   for (let k = 0; k < 60 * 5 && !m.finished; k++) m.step([N, N]);
   assert.ok(m.finished, 'finished once they have gone off');
 });
+
+test('shooting foot: facing right of the goal he uses his right foot, facing left of it his left', () => {
+  const foot = (y, faceOff) => {
+    const m = scene([true, false]);
+    const T = m.teams[0], dir = T.dir, c = m.players[T.players[9]];
+    c.x = dir * 36; c.y = y;
+    const toGoal = Math.atan2(-y, dir * PITCH.HL - c.x);
+    c.face = toGoal + faceOff; give(m, c); T.cursor = c.id;
+    act.startKick(m, c, 'shoot', 0.6, Math.cos(c.face), Math.sin(c.face));
+    return c.pending.foot;
+  };
+  // "Right of the goal": turned clockwise from it on screen, i.e. the goal is on his left. Angles
+  // grow toward his right in the pitch frame (y toward the camera), so that's a positive offset.
+  for (const y of [-12, 0, 12]) {
+    assert.equal(foot(y, 0.3), 0, `y ${y}: facing right of goal -> right foot`);
+    assert.equal(foot(y, -0.3), 1, `y ${y}: facing left of goal -> left foot`);
+  }
+});
+
+test('a tap of L1 on the ball sends the teammate you face on a forward run; L1 held for a one-two does not', () => {
+  const run = (withPass) => {
+    const m = scene([true, false]);
+    const T = m.teams[0], dir = T.dir, c = m.players[T.players[6]], q = m.players[T.players[9]];
+    c.x = -dir * 5; c.y = 0; c.face = Math.atan2(0, dir); give(m, c); T.cursor = c.id;
+    q.x = dir * 10; q.y = 4;
+    const x0 = q.x;
+    const L1 = 1 << BTN.SWITCH;
+    m.step([{ mx: 0, my: 0, held: L1, ev: [[BTN.SWITCH, 0, 0]] }, N]);
+    if (withPass) {
+      m.step([{ mx: 0, my: 0, held: L1, ev: [[BTN.PASS, 0, 0]] }, N]);
+      m.step([{ mx: 0, my: 0, held: L1, ev: [[BTN.PASS, 1, 0.1]] }, N]);
+    }
+    m.step([{ mx: 0, my: 0, held: 0, ev: [[BTN.SWITCH, 1, 0]] }, N]);
+    const called = q.runT > 0 && !!q.runTarget;
+    if (!withPass) for (let i = 0; i < 120; i++) m.step([N, N]);
+    return { called, gained: (q.x - x0) * dir };
+  };
+  const tap = run(false), oneTwo = run(true);
+  assert.ok(tap.called, 'run called');
+  assert.ok(tap.gained > 10, `he ran ${tap.gained.toFixed(1)} m forward in 2 s`);
+  assert.ok(!oneTwo.called, 'no run called when L1 was held for a one-two');
+});
+
+test('a side-foot pass across the body: to his right with the left foot, to his left with the right', () => {
+  const foot = (off) => {
+    const m = scene([true, false]);
+    const T = m.teams[0], c = m.players[T.players[6]], q = m.players[T.players[8]];
+    c.x = 0; c.y = 0; c.face = 0; give(m, c); T.cursor = c.id;
+    q.x = Math.cos(off) * 12; q.y = Math.sin(off) * 12; // angle grows toward his right
+    act.startKick(m, c, 'pass', 0, Math.cos(off), Math.sin(off), { mate: q.id });
+    return c.pending.foot;
+  };
+  assert.equal(foot(0.9), 1, 'to his right: left foot');
+  assert.equal(foot(-0.9), 0, 'to his left: right foot');
+});

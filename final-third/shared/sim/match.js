@@ -200,7 +200,17 @@ export class Match {
 
     for (const e of inp.ev || []) {
       const [btn, kind, power = 0] = e;
-      if (btn === BTN.SWITCH) { if (kind === 0) this.switchCursor(t); continue; }
+      if (btn === BTN.SWITCH) {
+        // On the ball, a tap of L1 sends the teammate you're facing (or pointing the stick at) on a
+        // forward run. Held for ✕ or △ it's the one-two or chip instead, and calls no run.
+        const c0 = this.players[T.cursor];
+        if (owner && owner.id === c0.id && !b.hands) {
+          if (kind === 0) T.l1 = { used: false };
+          else if (T.l1 && !T.l1.used) this.callRun(t, c0, inp);
+          if (kind === 1) T.l1 = null;
+        } else if (kind === 0) this.switchCursor(t);
+        continue;
+      }
       if (btn === BTN.KNOCK) {
         const c = this.players[T.cursor];
         if (owner && owner.id === c.id && this.phase === PHASE.PLAY) act.knockOn(this, c, kind === 1 ? c.face : power * Math.PI * 2);
@@ -219,6 +229,7 @@ export class Match {
           // L1 held as you pass: one-two (he sets off forward once it's played, for a return).
           // L1 held on a through ball: chipped over the top.
           const l1 = !!((held >> BTN.SWITCH) & 1);
+          if (l1 && T.l1) T.l1.used = true;
           if (act.startKick(this, c, type, power, inp.mx, inp.my, { chip: l1 }) && type === 'pass' && l1 && !b.hands) c.oneTwo = 'pending';
         }
         continue;
@@ -318,6 +329,21 @@ export class Match {
     if (ml < 0.15 && b.owner < 0 && (b.receiver === c.id || (c.runTo && c.runTo.t > 0))) { c.humanCtl = false; return; }
     c.dvx = mx * speed; c.dvy = my * speed;
     c.sprint = sprint && ml > 0.2;
+  }
+
+  // L1 on the ball: the teammate in the direction you're facing (or pushing the stick) sprints
+  // forward about 16 m, into the channel he's in, for 2.5 s; you can find him with a through ball.
+  callRun(t, c, inp) {
+    const T = this.teams[t];
+    const ang = Math.hypot(inp.mx, inp.my) > 0.3 ? Math.atan2(inp.my, inp.mx) : c.face;
+    const id = act.throughCandidate(this.players.map((q) => ({ id: q.id, team: q.team, x: q.x, y: q.y, vx: q.vx, vy: q.vy, down: q.state === 'down', gk: q.role === 'GK' })), c, T.dir, ang, 0.5);
+    if (id < 0) return null;
+    const q = this.players[id];
+    q.oneTwo = null;
+    q.runT = 2.5;
+    q.runTarget = { x: clamp(q.x + T.dir * 16, -HL + 4, HL - 4), y: clamp(q.y * 0.85, -HW + 3, HW - 3) };
+    this.say(`${q.name} — make the run!`);
+    return q;
   }
 
   // Hold ✕ when defending: close the carrier down at the point where you can meet him, a step
@@ -696,7 +722,7 @@ export class Match {
           : info.kind === 'clear' ? (b.z > 0.45 ? STRIKE.VOLLEY : STRIKE.LACES)
             : info.kind === 'shot' ? (b.z > 0.45 ? STRIKE.VOLLEY : STRIKE.LACES)
               : vz > 2 ? STRIKE.LOFT : Math.hypot(vx, vy) > 24 ? STRIKE.DRIVEN : STRIKE.SIDE;
-      if (p.kickVis < 0) p.kickFoot = act.strikeFoot(p, angDiff(Math.atan2(vy, vx), p.face));
+      if (p.kickVis < 0) p.kickFoot = act.strikeFoot(p, angDiff(p.face, Math.atan2(vy, vx)));
       p.anim = wasHands && p.role !== 'GK' ? ANIM.THROW : ANIM.KICK;
       p.kickKind = vis;
       p.animDur = p.animT = p.anim === ANIM.THROW ? 0.3 : STRIKE_DUR[vis];
@@ -1127,7 +1153,7 @@ export class Match {
     const vis = z > 1.0 ? STRIKE.CHEST : z > 0.4 ? STRIKE.THIGH : STRIKE.TOUCH;
     if (vis === STRIKE.TOUCH && Math.hypot(p.vx, p.vy) > 3) return; // in his stride: the run carries it
     p.anim = ANIM.KICK; p.kickKind = vis;
-    p.kickFoot = act.strikeFoot(p, angDiff(Math.atan2(this.ball.y - p.y, this.ball.x - p.x), p.face));
+    p.kickFoot = act.strikeFoot(p, angDiff(p.face, Math.atan2(this.ball.y - p.y, this.ball.x - p.x)));
     p.animDur = p.animT = STRIKE_DUR[vis];
   }
 

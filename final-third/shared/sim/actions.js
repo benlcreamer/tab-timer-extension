@@ -164,7 +164,7 @@ export function startKick(m, p, type, power, dx, dy, opts = {}) {
     : plan.type === 'lob' ? (m.ball.hands && p.role === 'GK' ? STRIKE.VOLLEY : STRIKE.LOFT)
     : plan.type === 'through' ? (plan.chip ? STRIKE.CHIP : plan.power > 0.5 ? STRIKE.DRIVEN : STRIKE.SIDE)
     : dMate > 24 ? STRIKE.DRIVEN : STRIKE.SIDE;
-  plan.foot = strikeFoot(p, angDiff(kickAng, p.face));
+  plan.foot = plan.type === 'shoot' && !opts.restart ? shootingFoot(m, p) : strikeFoot(p, angDiff(p.face, kickAng));
   p.pending = plan;
   return true;
 }
@@ -796,12 +796,21 @@ export function knockOn(m, p, ang) {
   return true;
 }
 
-// Kicking foot (0 left, 1 right): across his body to the left he opens up the right foot, and
-// vice versa; straight ahead, his stronger foot (about one player in four is left-footed).
+// Kicking foot: 0 his right, 1 his left. rel = angDiff(face, direction of the ball): in the pitch
+// frame (x along the pitch, y toward the camera) an increasing angle turns toward his right, so
+// rel > 0 means the ball is going off to his right. Across his body to the right he opens up the left foot, and vice versa; straight
+// ahead, his stronger foot (about one player in four is left-footed).
 export function strikeFoot(p, rel) {
   if (rel > 0.35) return 1;
   if (rel < -0.35) return 0;
-  return (p.idx * 7 + p.team * 3) % 4 === 1 ? 0 : 1;
+  return (p.idx * 7 + p.team * 3) % 4 === 1 ? 1 : 0;
+}
+
+// Shooting foot: facing to the right of the goal (it's on his left) he shoots with his right
+// foot; facing to the left of it, his left.
+export function shootingFoot(m, p) {
+  const T = m.teams[p.team], b = m.ball;
+  return angDiff(p.face, Math.atan2(-b.y, T.dir * HL - b.x)) < 0 ? 0 : 1;
 }
 
 export function startSlide(m, p, ang) {

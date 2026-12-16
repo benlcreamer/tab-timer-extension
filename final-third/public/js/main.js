@@ -150,7 +150,7 @@ function passTarget(s, seat, setup, inp, now) {
 // While △ is held with the ball: the runner the through ball will go in front of.
 function throughTarget(s, seat, setup, inp) {
   const c = s.cursors[seat];
-  if (c < 0 || s.owner !== c || !input.held[BTN.THROUGH]) return -1;
+  if (c < 0 || s.owner !== c || !(input.held[BTN.THROUGH] || input.held[BTN.SWITCH])) return -1; // △, or L1 (who'll make the run)
   const me = s.players[c];
   const team = c < 11 ? 0 : 1;
   const dir = team === 0 ? s.dir0 : -s.dir0;

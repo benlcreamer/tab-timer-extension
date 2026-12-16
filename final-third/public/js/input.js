@@ -167,7 +167,7 @@ export function controlsHelp(layoutId) {
     ['Lofted pass / Cross (short = near post, long = back post)  ·  Slide tackle', k(BTN.LOB), '○'],
     ['Shoot (hold for power, stick aims)  ·  Teammate pressure', k(BTN.SHOOT), '□'],
     ['Through ball  ·  + L1 chipped  ·  Keeper rush', k(BTN.THROUGH), '△'],
-    ['Switch player  ·  + ✕ one-two', k(BTN.SWITCH), 'L1'],
+    ['Switch player  ·  on the ball: call a run  ·  + ✕ one-two', k(BTN.SWITCH), 'L1'],
     ['Knock it ahead and run onto it', (L.knock ? [L.knock.up, L.knock.left, L.knock.down, L.knock.right].map((c) => c[0].replace('Key', '').replace('Arrow', '')).join(' ') : ''), 'R stick flick'],
     ['Sprint', k(BTN.SPRINT), 'R1'],
     ['Pause', 'Esc / P', 'Options'],
