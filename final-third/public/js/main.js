@@ -261,7 +261,7 @@ class LocalGame {
     this.snapCam = false;
     if (this.match.finished) {
       this.endT += dt;
-      if (this.endT > 3 && !this.shown) { this.shown = true; showResult(this.match.summary(), this.setup, 0, 'local'); }
+      if (this.endT > 0.8 && !this.shown) { this.shown = true; showResult(this.match.summary(), this.setup, 0, 'local'); }
     }
   }
 
@@ -504,4 +504,4 @@ else show('main');
 requestAnimationFrame(loop);
 
 // Exposed for automated tests.
-window.__ft = { get game() { return game; }, input, renderer };
+window.__ft = { get game() { return game; }, input, renderer, audio };

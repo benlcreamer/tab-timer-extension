@@ -23,7 +23,7 @@ function makePlayer(id, team, idx, pd, form) {
     stamina: 1, state: 'normal', stateT: 0, kickCd: 0, tackleCd: 0, shieldN: 0, burstT: 0, slowT: 0, jumpT: 0, jumpT0: 0.45, headT: 0,
     anim: ANIM.IDLE, animT: 0, animDur: 0.3, runPhase: 0, touchPhase: 0, touchExt: 0, sprintT: 0, kickKind: 0, kickFoot: 1, kickVis: -1,
     pending: null, buffer: null, runTo: null, runT: 0, runTarget: null, decT: 0, possT: 0, holdT: 0,
-    savePlan: null, smother: null, diveDir: 0, diveH: 0, diveDur: 0, diveEl: 0, slideHit: false, humanCtl: false, dribbleSprint: false, spot: null,
+    savePlan: null, smother: null, walkOff: null, diveDir: 0, diveH: 0, diveDur: 0, diveEl: 0, slideHit: false, humanCtl: false, dribbleSprint: false, spot: null,
   };
 }
 
@@ -134,6 +134,7 @@ export class Match {
       case PHASE.DEAD: this.stepDead(); break;
       case PHASE.GOAL: this.stepGoal(); break;
       case PHASE.HALFTIME: this.stepHalftime(); break;
+      case PHASE.FULLTIME: this.stepFulltime(); break;
       default: break;
     }
 
@@ -896,7 +897,7 @@ export class Match {
 
   clampPlayer(p) {
     p.x = clamp(p.x, -HL - 3, HL + 3);
-    p.y = clamp(p.y, -HW - 2.5, HW + 2.5);
+    p.y = clamp(p.y, p.walkOff ? -HW - 10 : -HW - 2.5, HW + 2.5); // walking off: into the tunnel
   }
 
   separatePlayers() {
@@ -1010,6 +1011,8 @@ export class Match {
       const c = b.cross || { y: b.y, z: b.z };
       if (b.owner >= 0) { b.owner = -1; b.hands = false; }
       if (Math.abs(c.y) < GOAL_HW - R * 0.3 && c.z < GOAL_H - R * 0.3) { this.scoreGoal(attacking); return; }
+      // A shot that goes just wide or over: the crowd's "ooh".
+      if (this.lastShot && this.lastShot.team === attacking && Math.abs(c.y) < GOAL_HW + 4 && c.z < GOAL_H + 2.5) this.emit('nearMiss');
       if (b.lastTeam === attacking) this.deadBall({ type: 'goalkick', team: 1 - attacking, side, y: b.y });
       else { this.teams[attacking].stats.corners++; this.deadBall({ type: 'corner', team: attacking, side, y: b.y }); }
       return;
@@ -1582,7 +1585,8 @@ export class Match {
   endPeriod() {
     this.penaltyLive = false;
     const b = this.ball;
-    for (const p of this.players) { p.pending = null; p.buffer = null; p.savePlan = null; }
+    for (const p of this.players) { p.pending = null; p.buffer = null; p.savePlan = null; p.smother = null; p.walkOff = null; }
+    if (b.owner >= 0) { b.owner = -1; b.hands = false; }
     if (this.period === 1) {
       this.phase = PHASE.HALFTIME; this.phaseT = 0;
       this.clock = 45 * 60;
@@ -1591,16 +1595,46 @@ export class Match {
     } else {
       this.phase = PHASE.FULLTIME; this.phaseT = 0;
       this.clock = 90 * 60;
-      this.finished = true;
+      // The match is over, but it's only "finished" once they've walked off (see stepFulltime).
       if (b.owner >= 0) { b.owner = -1; b.hands = false; }
       this.emit('whistleEnd');
       this.setBanner('FULL TIME', `${this.teams[0].short} ${this.teams[0].score} - ${this.teams[1].score} ${this.teams[1].short}`);
     }
   }
 
+  // Whistle gone: everyone heads for the tunnel (halfway, far side). Some jog, most stroll, a few
+  // hang back a moment; once in, they're out of sight. The ball rolls to a stop.
+  walkOff() {
+    for (const p of this.players) {
+      if (!p.walkOff) {
+        const r = this.rand();
+        p.walkOff = { delay: this.rand() * 1.4, pace: r < 0.3 ? 0.75 + this.rand() * 0.15 : 0.28 + this.rand() * 0.16, side: this.rand() * 2.4 - 1.2 };
+        if (p.state !== 'normal') { p.state = 'normal'; p.stateT = 0; }
+        p.sprint = false; p.pending = null; p.runTo = null; p.anim = ANIM.IDLE; p.animT = 0;
+      }
+      const w = p.walkOff;
+      if (w.delay > 0) { w.delay -= DT; p.dvx = 0; p.dvy = 0; continue; }
+      if (p.y < -HW - 4) { ai.seek(p, w.side * 0.4, -HW - 9, { pace: w.pace, sprint: false, arrive: false }); continue; }
+      ai.seek(p, w.side, -HW - 3.5, { pace: w.pace, sprint: false, arrive: false });
+    }
+    this.movePlayers();
+    const b = this.ball;
+    const px = b.x, py = b.y, pz = b.z;
+    stepBall(b, DT);
+    this.goalFrame(px, py, pz);
+  }
+
+  stepFulltime() {
+    this.phaseT += DT;
+    this.walkOff();
+    if (this.phaseT > 7 && !this.finished) this.finished = true;
+  }
+
   stepHalftime() {
     this.phaseT += DT;
-    if (this.phaseT > 3.5) {
+    this.walkOff();
+    if (this.phaseT > 7) {
+      for (const p of this.players) p.walkOff = null;
       this.period = 2;
       for (const T of this.teams) T.dir = -T.dir;
       for (const p of this.players) p.stamina = Math.min(1, p.stamina + 0.35);

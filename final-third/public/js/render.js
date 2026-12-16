@@ -5,16 +5,20 @@ import { PITCH, PHASE, ANIM, BTN } from '../shared/constants.js';
 import { THROUGH_FULL } from '../shared/sim/actions.js';
 import { clamp } from '../shared/util.js';
 import { pose, ik, BONES } from './figure.js';
+import { Crowd } from './crowd.js';
 
 const { HL, HW, GOAL_HW, GOAL_H, NET_D } = PITCH;
 const CAM = { back: 64, height: 30, zoom: 2.05, followY: 0.5 };
 const SKIN = ['#f1c7a5', '#e0ac85', '#c68863', '#8d5a3b', '#5e3b26'];
 const BOOTS = ['#0b0b0b', '#f1f5f9', '#111827', '#1d4ed8', '#ea580c', '#0b0b0b', '#be123c'];
-// Darken (k < 1) or lighten a #rrggbb colour.
+// Darken (k < 1) or lighten a colour given as #rrggbb or rgb(r,g,b).
 function shade(col, k) {
-  if (k === 1 || typeof col !== 'string' || col[0] !== '#' || col.length !== 7) return col;
-  const c = (i) => Math.max(0, Math.min(255, Math.round(parseInt(col.slice(i, i + 2), 16) * k)));
-  return `rgb(${c(1)},${c(3)},${c(5)})`;
+  if (k === 1 || typeof col !== 'string') return col;
+  let r, g, b;
+  if (col[0] === '#' && col.length === 7) { r = parseInt(col.slice(1, 3), 16); g = parseInt(col.slice(3, 5), 16); b = parseInt(col.slice(5, 7), 16); }
+  else { const m = col.match(/^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/); if (!m) return col; r = +m[1]; g = +m[2]; b = +m[3]; }
+  const c = (v) => Math.max(0, Math.min(255, Math.round(v * k)));
+  return `rgb(${c(r)},${c(g)},${c(b)})`;
 }
 const HAIR = ['#1f1b16', '#3b2a1a', '#6b4423', '#a0703a', '#d9b77a', '#111111'];
 const CURSOR_COL = ['#38bdf8', '#fb7185'];
@@ -54,18 +58,20 @@ export class Renderer {
     const w = this.c.clientWidth || window.innerWidth, h = this.c.clientHeight || window.innerHeight;
     this.c.width = Math.round(w * dpr); this.c.height = Math.round(h * dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.dpr = dpr;
     this.W = w; this.H = h;
   }
 
   setSetup(setup) {
     this.setup = setup;
+    try { this.crowdSim = new Crowd(this.ctx, setup.teams[0].kit, setup.teams[1].kit); } catch (e) { this.crowdSim = null; }
     this.camX = 0; this.camY = 0;
     this.bannerSeen = -1; this.captionSeen = -1;
   }
 
   onEvent(e) {
     if (e === 'cut') this.fade = 1;
-    if (e === 'goal') this.shake = 0.6;
+    if (e === 'goal') { this.shake = 0.6; if (this.crowdSim) this.crowdSim.onGoal(); }
   }
 
   // --- Camera & projection -----------------------------------------------------------------
@@ -75,9 +81,11 @@ export class Renderer {
     const depth = Math.hypot(CAM.back, CAM.height);
     const halfW = (this.W / 2) * depth / f;
     const lim = Math.max(0, HL + 7 - halfW);
-    const tx = clamp(b.x, -lim, lim);
-    const ty = clamp(b.y * CAM.followY, -HW * 0.45, HW * 0.62);
-    const k = snap ? 1 : 1 - Math.exp(-dt * 3.2);
+    // Half and full time: drift over to the tunnel (halfway, far side) as they walk off.
+    const off = s.phase === PHASE.HALFTIME || s.phase === PHASE.FULLTIME;
+    const tx = off ? 0 : clamp(b.x, -lim, lim);
+    const ty = off ? -HW * 0.45 : clamp(b.y * CAM.followY, -HW * 0.45, HW * 0.62);
+    const k = snap ? 1 : 1 - Math.exp(-dt * (off ? 0.6 : 3.2));
     this.camX += (tx - this.camX) * k;
     this.camY += (ty - this.camY) * (snap ? 1 : 1 - Math.exp(-dt * 2.2));
     let sx = 0, sy = 0;
@@ -101,6 +109,8 @@ export class Renderer {
     const ctx = this.ctx;
     if (!this.setup || !s) return;
     this.time = performance.now() / 1000;
+    this.dt = dt;
+    this.exc = (this.exc || 0) * 0.95 + Math.max(0, Math.min(1, (Math.abs(s.ball.x) - 25) / 27)) * 0.05;
     this.updateCamera(s, dt, ui.snapCamera);
     this.fade = Math.max(0, this.fade - dt * 3.5);
     this.shake = Math.max(0, this.shake - dt);
@@ -140,11 +150,15 @@ export class Renderer {
     this.quad(pts, '#1c2333');
     ctx.clip();
     const top = this.P(this.camX, yb - 40, 26), bot = this.P(this.camX, yb, 0.9);
-    const sc = clamp((bot.s) / 14, 0.5, 2);
-    ctx.translate(0, bot.y);
-    ctx.scale(sc, sc);
-    ctx.fillStyle = this.crowd;
-    ctx.fillRect(-10, (top.y - bot.y) / sc - 10, this.W / sc + 20, (bot.y - top.y) / sc + 20);
+    if (this.crowdSim) {
+      this.crowdSim.draw(this, x0, x1, yb, 40, 25.1, this.crowdSim.frame(this.time, this.dt || 0.016, this.exc || 0));
+    } else {
+      const sc = clamp((bot.s) / 14, 0.5, 2);
+      ctx.translate(0, bot.y);
+      ctx.scale(sc, sc);
+      ctx.fillStyle = this.crowd;
+      ctx.fillRect(-10, (top.y - bot.y) / sc - 10, this.W / sc + 20, (bot.y - top.y) / sc + 20);
+    }
     ctx.restore();
     // Shade the upper tier a touch.
     const g = ctx.createLinearGradient(0, top.y, 0, bot.y);
@@ -154,6 +168,19 @@ export class Renderer {
     // Surround (darker grass) and far ad boards.
     this.quad([[x0, -HW - 6, 0], [x1, -HW - 6, 0], [x1, HW + 9, 0], [x0, HW + 9, 0]], '#2e5a35');
     this.drawBoards(-HW - 4.2, x0, x1);
+    this.drawTunnel();
+  }
+
+  // Players' tunnel at halfway on the far side: a covered walkway coming out through the boards
+  // from under the stand, with the dark mouth facing the pitch.
+  drawTunnel() {
+    const y0 = -HW - 6.2, y1 = -HW - 3.2, hw = 2.1, h = 2.5;
+    const wall = '#2a3242', roof = '#3b4456', trim = '#cbd5e1';
+    this.quad([[-hw, y0, 0], [-hw, y1, 0], [-hw, y1, h], [-hw, y0, h]], wall);
+    this.quad([[hw, y0, 0], [hw, y1, 0], [hw, y1, h], [hw, y0, h]], wall);
+    this.quad([[-hw, y0, h], [hw, y0, h], [hw, y1, h + 0.25], [-hw, y1, h + 0.25]], roof);
+    this.quad([[-hw, y1, 0], [hw, y1, 0], [hw, y1, h + 0.25], [-hw, y1, h + 0.25]], trim);
+    this.quad([[-hw + 0.25, y1 + 0.01, 0], [hw - 0.25, y1 + 0.01, 0], [hw - 0.25, y1 + 0.01, h - 0.15], [-hw + 0.25, y1 + 0.01, h - 0.15]], '#06080d');
   }
 
   drawBoards(y, x0, x1) {
@@ -365,7 +392,7 @@ export class Renderer {
   // --- Players & ball ------------------------------------------------------------------------
   drawActors(s, ui) {
     const items = [];
-    s.players.forEach((p, i) => items.push({ y: p.y, i }));
+    s.players.forEach((p, i) => { if (p.y > -HW - 3.4) items.push({ y: p.y, i }); }); // through the mouth: in the tunnel
     items.push({ y: s.ball.y + 0.01, ball: true });
     items.sort((a, z) => a.y - z.y);
     // Shadows first so nobody stands on someone else's shadow.
@@ -420,7 +447,13 @@ export class Renderer {
     ctx.beginPath(); ctx.ellipse(c.x, c.y, c.s * 0.3, Math.max(1, e.y - c.y), 0, 0, Math.PI * 2); ctx.fill();
   }
 
-  drawPlayer(s, i) {
+  // Players are drawn live each frame from the posed skeleton: shaded round limbs, lit faces,
+  // kit detail. (Pre-drawn frames were tried and measured: players change facing, pace and stride
+  // so constantly that a frame cache missed hundreds of times a second and ran 2-3x slower than
+  // drawing live.)
+  drawPlayer(s, i) { this.drawPlayerLive(s, i); }
+
+  drawPlayerLive(s, i, baking = false) {
     const ctx = this.ctx;
     const p = s.players[i];
     const team = i < 11 ? 0 : 1;
@@ -430,7 +463,7 @@ export class Renderer {
     const isGK = meta.pos === 'GK';
     const kit = isGK ? { shirt: T.gkColor, sleeve: T.gkColor, shorts: '#111827', socks: T.gkColor, pattern: 'plain', trim: '#ffffff' } : T.kit;
     const base = this.P(p.x, p.y, 0);
-    if (base.x < -80 || base.x > this.W + 80) return;
+    if (!baking && (base.x < -80 || base.x > this.W + 80)) return;
     const u = base.s; // pixels per metre at this depth
     const skin = SKIN[(idx * 7 + team * 3) % SKIN.length];
     const hair = HAIR[(idx * 5 + team) % HAIR.length];
@@ -463,7 +496,16 @@ export class Renderer {
         ctx.closePath();
       };
       if (ol) { trace(0.7); ctx.fillStyle = ol; ctx.fill(); }
-      trace(0); ctx.fillStyle = col; ctx.fill();
+      trace(0);
+      if (u > 7) {
+        // Round limbs: light along the upper edge, shade along the lower.
+        const sg = ny < 0 ? 1 : -1, rr = Math.max(r0, r1);
+        const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2;
+        const gr = ctx.createLinearGradient(mx + nx * rr * sg, my + ny * rr * sg, mx - nx * rr * sg, my - ny * rr * sg);
+        gr.addColorStop(0, shade(col, 1.18)); gr.addColorStop(0.45, col); gr.addColorStop(1, shade(col, 0.7));
+        ctx.fillStyle = gr;
+      } else ctx.fillStyle = col;
+      ctx.fill();
     };
     const dot = (j, r, col) => { const A = W(j); ctx.fillStyle = col; ctx.beginPath(); ctx.arc(A.x, A.y, Math.max(1, r * u), 0, Math.PI * 2); ctx.fill(); };
     const boot = BOOTS[(idx * 3 + team * 5) % BOOTS.length];
@@ -557,7 +599,14 @@ export class Renderer {
     const H = W(hd), hr = Math.max(1.2, 0.112 * u);
     const back = W([hd[0] - 0.04, hd[1], hd[2] + 0.03]);
     const face = W([hd[0] + 0.035, hd[1], hd[2] - 0.01]);
-    const headOval = (c, r, col) => { ctx.fillStyle = col; ctx.beginPath(); ctx.ellipse(c.x, c.y, r * 0.92, r * 1.08, 0, 0, Math.PI * 2); ctx.fill(); };
+    const headOval = (c, r, col) => {
+      if (u > 7) {
+        const gr = ctx.createRadialGradient(c.x - r * 0.35, c.y - r * 0.4, r * 0.1, c.x, c.y, r * 1.1);
+        gr.addColorStop(0, shade(col, 1.15)); gr.addColorStop(0.6, col); gr.addColorStop(1, shade(col, 0.75));
+        ctx.fillStyle = gr;
+      } else ctx.fillStyle = col;
+      ctx.beginPath(); ctx.ellipse(c.x, c.y, r * 0.92, r * 1.08, 0, 0, Math.PI * 2); ctx.fill();
+    };
     if (ol) headOval(H, hr + 0.7, ol);
     if (sf < -0.25) { headOval(H, hr, skin); headOval(back, hr * 0.98, hair); }
     else {

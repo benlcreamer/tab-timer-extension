@@ -1035,3 +1035,19 @@ test('a through ball to the striker through the middle is his, not the keeper\'s
   }
   assert.ok(mine >= 7 && keeper <= 2, `striker ${mine}/10, keeper ${keeper}/10`);
 });
+
+test('at the whistle they walk off toward the tunnel (some jog, most stroll) rather than freezing', () => {
+  const m = new Match({ home: 'arf', away: 'lvh', minutes: 2, difficulty: 1, humans: [false, false], seed: 5 });
+  let i = 0;
+  while (m.phase !== PHASE.FULLTIME && i++ < 60 * 400) m.step([N, N]);
+  assert.equal(m.phase, PHASE.FULLTIME);
+  assert.equal(m.finished, false, 'not finished until they have walked off');
+  const d0 = m.players.map((p) => Math.hypot(p.x, p.y + PITCH.HW + 3.5));
+  for (let k = 0; k < 60 * 3; k++) m.step([N, N]);
+  const speeds = m.players.map((p) => Math.hypot(p.vx, p.vy));
+  const closer = m.players.filter((p, k) => Math.hypot(p.x, p.y + PITCH.HW + 3.5) < d0[k] - 2).length;
+  assert.ok(closer >= 18, `${closer}/22 nearer the tunnel after 3 s`);
+  assert.ok(speeds.filter((v) => v > 3.5).length >= 2 && speeds.filter((v) => v > 0.8 && v < 3).length >= 10, `speeds ${speeds.map((v) => v.toFixed(1)).join(' ')}`);
+  for (let k = 0; k < 60 * 5 && !m.finished; k++) m.step([N, N]);
+  assert.ok(m.finished, 'finished once they have gone off');
+});
