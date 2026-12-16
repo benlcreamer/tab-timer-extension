@@ -45,7 +45,7 @@ The target is the **feel of the controls and the shape of the match**, not a cop
 - Quick match vs CPU: 28 fictional clubs, 3 difficulties, 4/6/10-minute matches. Also shipped as a single HTML file that runs offline with no install.
 - Online 1v1 by link: create a match, share the URL, both pick clubs and ready up.
 - Keyboard (two layouts), standard gamepads, and on-screen touch controls for phones and tablets.
-- Procedural stadium sound (no audio files): a crowd bed that drifts and rises with the play, terrace chants and clapping, oohs, boos, applause and a goal roar, all through a generated stadium reverb; kicks that crack harder with power, first touches, tackles, net, post, and a pea whistle.
+- Procedural stadium sound (no audio files): a crowd of synthesised voices talking (hundreds of pitched, vowel-shaped syllable runs rendered once at start-up into loops, near voices clearer and far ones duller, an excited version fading in near goal; it replaced band-passed noise that sounded like a waterfall: spectral centre 1,500 Hz to about 670 Hz, energy above 4 kHz 8% to under 1%, level fluctuation 0.07 to 0.22) that rises with the play, terrace chants and clapping, oohs, boos, applause and a goal roar, all through a generated stadium reverb; kicks that crack harder with power, first touches, tackles, net, post, and a pea whistle.
 - Automated tests: simulation rules, determinism, input fuzzing, server rooms, reconnects.
 
 **Out (v1):** accounts, matchmaking with strangers, rankings, leagues or cups as playable modes, tactics editor, substitutions, replays, 3D graphics, commentary audio, real licences.

@@ -1,7 +1,9 @@
 // Procedural stadium sound, synthesised in Web Audio (no recordings). Everything runs through a
 // generated stadium reverb. Layers:
-//   - crowd bed: a low rumble plus two murmuring "chatter" layers (left and right) whose level
-//     drifts at random, so it never sounds like a loop; overall level follows the excitement
+//   - crowd bed: thousands of people talking, made of synthesised voices (each a pitched buzz
+//     shaped into syllables and vowels, near ones clearer, far ones duller) rendered once at
+//     start-up into looping buffers; an excited version (higher, louder, shouted vowels) fades in
+//     as play nears a goal; a soft low rumble underneath
 //   - crowd events: rhythmic clapping, sung chants (a choir of detuned voices through vowel
 //     formants), "ooh" for near misses, boos for fouls, applause for saves and the whistle, and a
 //     roar with a sung "ah" for goals
@@ -15,6 +17,72 @@ const VOWEL = { // formant centres (Hz) and gains
   oh: [[570, 1], [840, 0.45], [2410, 0.15]],
   eh: [[530, 1], [1840, 0.5], [2480, 0.2]],
 };
+
+const BABBLE_VOWELS = [
+  [[730, 1090, 2440]], [[530, 1840, 2480]], [[570, 840, 2410]], [[300, 870, 2240]], [[270, 2290, 3010]], [[660, 1720, 2410]],
+].map((v) => v[0]);
+
+function rng(seed) { let s = seed >>> 0 || 1; return () => { s = (s * 16807) % 2147483647; return s / 2147483647; }; }
+
+// A crowd talking: many voices, each a short run of syllables. Rendered offline once, then looped.
+// excited: higher-pitched, louder, longer vowels (shouting), more of them.
+export async function renderBabble(seconds, seed, excited = false) {
+  const sr = 22050, tail = 1;
+  const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  const c = new OAC(2, Math.ceil(sr * (seconds + tail)), sr);
+  const r = rng(seed);
+  const out = c.createGain(); out.gain.value = excited ? 0.5 : 0.42;
+  out.connect(c.destination);
+  const perSec = excited ? 34 : 24;
+  const n = Math.floor(perSec * (seconds + tail));
+  for (let k = 0; k < n; k++) {
+    const t0 = r() * (seconds + tail - 0.3);
+    const male = r() < 0.65;
+    let f0 = (male ? 95 + r() * 55 : 165 + r() * 90) * (excited ? 1.25 + r() * 0.35 : 1);
+    const syl = 2 + Math.floor(r() * (excited ? 4 : 6));
+    const dist = 1 + r() * 5;                       // how far away: quieter and duller
+    const o = c.createOscillator(); o.type = 'sawtooth';
+    const f1 = c.createBiquadFilter(), f2 = c.createBiquadFilter(), f3 = c.createBiquadFilter();
+    for (const f of [f1, f2, f3]) { f.type = 'bandpass'; f.Q.value = 5; }
+    const mixer = c.createGain();
+    const g2 = c.createGain(); g2.gain.value = excited ? 0.9 : 0.75; const g3 = c.createGain(); g3.gain.value = excited ? 0.55 : 0.4;
+    o.connect(f1); o.connect(f2); o.connect(f3);
+    f1.connect(mixer); f2.connect(g2); g2.connect(mixer); f3.connect(g3); g3.connect(mixer);
+    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 6000 / (0.7 + dist * 0.25);
+    const env = c.createGain(); env.gain.value = 0;
+    const pan = c.createStereoPanner(); pan.pan.value = r() * 2 - 1;
+    mixer.connect(lp); lp.connect(env); env.connect(pan); pan.connect(out);
+    let t = t0;
+    const vol = (excited ? 0.9 : 0.6) / dist;
+    o.frequency.setValueAtTime(f0, t);
+    for (let i = 0; i < syl; i++) {
+      const d = excited ? 0.18 + r() * 0.45 : 0.1 + r() * 0.22;
+      const v = BABBLE_VOWELS[Math.floor(r() * BABBLE_VOWELS.length)];
+      const sh = male ? 1 : 1.15;
+      f1.frequency.setValueAtTime(v[0] * sh, t); f2.frequency.setValueAtTime(v[1] * sh, t); f3.frequency.setValueAtTime(v[2] * sh, t);
+      // Intonation: each syllable a little higher or lower, falling at the end of the phrase.
+      f0 *= i === syl - 1 ? 0.88 : 0.94 + r() * 0.14;
+      o.frequency.linearRampToValueAtTime(f0, t + d);
+      const a = vol * (0.6 + r() * 0.4);
+      env.gain.setValueAtTime(0, t);
+      env.gain.linearRampToValueAtTime(a, t + 0.025);
+      env.gain.setValueAtTime(a * 0.8, t + d * 0.7);
+      env.gain.linearRampToValueAtTime(0, t + d);
+      t += d + (r() < 0.25 ? 0.12 + r() * 0.25 : 0.015 + r() * 0.05);
+    }
+    o.start(t0); o.stop(t + 0.05);
+  }
+  const buf = await c.startRendering();
+  // Seamless loop: fade the extra second at the end into the start, then trim it.
+  const L = Math.floor(sr * seconds), F = Math.floor(sr * tail);
+  const loop = new AudioBuffer({ numberOfChannels: 2, length: L, sampleRate: sr });
+  for (let ch = 0; ch < 2; ch++) {
+    const src = buf.getChannelData(ch), dst = loop.getChannelData(ch);
+    for (let i = 0; i < L; i++) dst[i] = src[i];
+    for (let i = 0; i < F; i++) { const w = i / F; dst[i] = src[i] * w + src[L + i] * (1 - w); }
+  }
+  return loop;
+}
 
 export class Audio {
   constructor() {
@@ -100,20 +168,28 @@ export class Audio {
     const c = this.ctx;
     // Rumble: the mass of the crowd, felt more than heard.
     const rum = this.src(this.brown, true);
-    const rlp = c.createBiquadFilter(); rlp.type = 'lowpass'; rlp.frequency.value = 260;
-    this.rumble = c.createGain(); this.rumble.gain.value = 0.25;
+    const rlp = c.createBiquadFilter(); rlp.type = 'lowpass'; rlp.frequency.value = 180;
+    this.rumble = c.createGain(); this.rumble.gain.value = 0.12;
     rum.connect(rlp); rlp.connect(this.rumble); this.out(this.rumble, 0.2);
-    // Chatter: two murmuring layers, left and right, each wandering in level and colour.
+    // Talk: two calm loops (different people, opposite sides) and an excited one for attacks.
     this.chatter = [];
-    for (const pan of [-0.6, 0.6]) {
-      const s = this.src(this.noise, true);
-      const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 900; bp.Q.value = 0.9;
-      const bp2 = c.createBiquadFilter(); bp2.type = 'peaking'; bp2.frequency.value = 2200; bp2.gain.value = -6;
-      const g = c.createGain(); g.gain.value = 0.05;
-      s.connect(bp); bp.connect(bp2); bp2.connect(g); this.out(g, 0.5, pan);
-      this.chatter.push({ g, bp });
-    }
-    this.bed = c.createGain(); this.bed.gain.value = 1; // not used for routing; level tracked in exc
+    this.hot = null;
+    const start = (buf, gain, pan) => {
+      const s = this.ctx.createBufferSource(); s.buffer = buf; s.loop = true;
+      const g = this.ctx.createGain(); g.gain.value = gain;
+      s.connect(g); this.out(g, 0.45, pan);
+      s.start(this.ctx.currentTime, Math.random() * buf.duration);
+      return g;
+    };
+    // One loop at a time, so the crowd is there within a couple of seconds and fills out after.
+    (async () => {
+      const a = await renderBabble(9, 11); if (!this.ctx) return;
+      this.chatter.push(start(a, 0, -0.35));
+      const b = await renderBabble(11, 29); if (!this.ctx) return;
+      this.chatter.push(start(b, 0, 0.35));
+      const h = await renderBabble(8, 47, true); if (!this.ctx) return;
+      this.hot = start(h, 0, 0);
+    })().catch(() => {});
   }
 
   // Excitement 0..1 (the ball near a goal): the crowd leans in.
@@ -126,12 +202,10 @@ export class Audio {
     if (!this.ctx || this.muted) return;
     const c = this.ctx, t = c.currentTime;
     const e = this.exc;
-    for (const ch of this.chatter) {
-      const lvl = (0.035 + e * 0.05) * (0.75 + Math.random() * 0.5);
-      ch.g.gain.setTargetAtTime(lvl, t, 0.35);
-      ch.bp.frequency.setTargetAtTime(750 + Math.random() * 400 + e * 300, t, 0.6);
-    }
-    this.rumble.gain.setTargetAtTime(0.2 + e * 0.25, t, 0.5);
+    // Talk drifts in level a little; the excited crowd comes in as the ball nears a goal.
+    for (const g of this.chatter) g.gain.setTargetAtTime((0.38 + e * 0.12) * (0.85 + Math.random() * 0.3), t, 0.6);
+    if (this.hot && !(this.roarUntil > t)) this.hot.gain.setTargetAtTime(Math.pow(e, 1.4) * 0.35, t, 0.5);
+    this.rumble.gain.setTargetAtTime(0.1 + e * 0.12, t, 0.5);
     if (t > this.nextClap && Math.random() < 0.04) { this.claps(6 + Math.floor(Math.random() * 6), 0.42 + Math.random() * 0.08); this.nextClap = t + 14 + Math.random() * 20; }
     if (t > this.nextChant && Math.random() < 0.03) { this.chant(); this.nextChant = t + 22 + Math.random() * 30; }
   }
@@ -306,13 +380,21 @@ export class Audio {
 
   ooh(vol = 1) {
     this.voices('oo', 200, 0.9, 0.09 * vol, { n: 12, glide: 0.82, attack: 0.18, release: 0.6 });
-    this.swell(0.08 * vol, 1.4, 500, { attack: 0.2 });
+    this.voices('oh', 150, 1.0, 0.06 * vol, { n: 10, glide: 0.85, attack: 0.2, release: 0.6, pan: -0.3 });
   }
 
   roar() {
-    this.swell(0.42, 5, 750, { attack: 0.15 });
-    this.swell(0.22, 4.2, 1700, { attack: 0.2 });
-    this.swell(0.3, 4.8, 300, { attack: 0.2 });
+    // The whole ground on its feet: the excited crowd surges, a broad sung "ah" over it, and only
+    // a little noise for the sheer mass of it.
+    const t = this.ctx.currentTime;
+    if (this.hot) {
+      this.roarUntil = t + 5;
+      this.hot.gain.cancelScheduledValues(t);
+      this.hot.gain.setTargetAtTime(1.3, t, 0.12);
+      this.hot.gain.setTargetAtTime(0.3, t + 3.2, 0.9);
+    }
+    this.swell(0.12, 4.5, 500, { attack: 0.2 });
+    this.swell(0.1, 4.8, 250, { attack: 0.25 });
     this.voices('ah', 230, 2.2, 0.12, { n: 14, glide: 1.06, attack: 0.15, release: 1.6 });
     this.voices('ah', 290, 2.2, 0.08, { n: 10, glide: 1.04, attack: 0.2, release: 1.6, pan: 0.4 });
     setTimeout(() => { if (this.ctx) this.applause(4, 1.3); }, 2600);
