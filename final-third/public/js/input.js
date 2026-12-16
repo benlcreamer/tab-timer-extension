@@ -11,11 +11,14 @@ export const LAYOUTS = {
     move: { up: ['KeyW'], down: ['KeyS'], left: ['KeyA'], right: ['KeyD'] },
     // Face buttons mirror the pad: K bottom (✕), L right (○), J left (□), I top (△)
     btn: { [BTN.PASS]: ['KeyK'], [BTN.LOB]: ['KeyL'], [BTN.SHOOT]: ['KeyJ'], [BTN.THROUGH]: ['KeyI'], [BTN.SWITCH]: ['KeyU', 'KeyQ'], [BTN.SPRINT]: ['KeyO', 'ShiftLeft', 'Space'] },
+    // Right stick: tap a direction to knock the ball ahead that way.
+    knock: { up: ['ArrowUp'], down: ['ArrowDown'], left: ['ArrowLeft'], right: ['ArrowRight'] },
   },
   arrows: {
     label: 'Arrows + ASDW',
     move: { up: ['ArrowUp'], down: ['ArrowDown'], left: ['ArrowLeft'], right: ['ArrowRight'] },
     btn: { [BTN.PASS]: ['KeyS'], [BTN.LOB]: ['KeyD'], [BTN.SHOOT]: ['KeyA'], [BTN.THROUGH]: ['KeyW'], [BTN.SWITCH]: ['KeyQ'], [BTN.SPRINT]: ['ShiftLeft', 'KeyE'] },
+    knock: { up: ['KeyI'], down: ['KeyK'], left: ['KeyJ'], right: ['KeyL'] },
   },
 };
 
@@ -30,7 +33,8 @@ export class InputController {
     this.held = new Array(BTN_COUNT).fill(false);
     this.downAt = new Array(BTN_COUNT).fill(0);
     this.queue = [];
-    this.touch = { mx: 0, my: 0, btn: new Array(BTN_COUNT).fill(false), tap: new Array(BTN_COUNT).fill(false) }; // fed by TouchPad
+    this.touch = { mx: 0, my: 0, btn: new Array(BTN_COUNT).fill(false), tap: new Array(BTN_COUNT).fill(false), knock: false }; // fed by TouchPad
+    this.rsMag = 0; // right stick, for flicks
     this.pauseRequested = false;
     this.enabled = true;
     this.padIndex = -1;
@@ -60,6 +64,7 @@ export class InputController {
     let mine = false;
     for (const k of Object.values(L.move)) if (k.includes(e.code)) mine = true;
     for (const k of Object.values(L.btn)) if (k.includes(e.code)) mine = true;
+    for (const k of Object.values(L.knock || {})) if (k.includes(e.code)) mine = true;
     if (!mine) return;
     if (this.enabled) e.preventDefault();
     if (down) { this.keys.add(e.code); if (this.enabled) this.tapped.add(e.code); } else this.keys.delete(e.code);
@@ -109,6 +114,28 @@ export class InputController {
       }
       if (this.held[b]) heldMask |= 1 << b;
     }
+    // Knock-on: a flick of the right stick, a newly pressed knock key (with any others held for
+    // diagonals), or the touch button (the way you're steering, else the way he faces).
+    if (this.enabled) {
+      let kdir = null;
+      const K = L.knock;
+      if (K && Object.values(K).some((codes) => codes.some((c) => this.tapped.has(c)))) {
+        const kx = (any(K.right) || K.right.some((c) => this.tapped.has(c)) ? 1 : 0) - (any(K.left) || K.left.some((c) => this.tapped.has(c)) ? 1 : 0);
+        const ky = (any(K.down) || K.down.some((c) => this.tapped.has(c)) ? 1 : 0) - (any(K.up) || K.up.some((c) => this.tapped.has(c)) ? 1 : 0);
+        if (kx || ky) kdir = Math.atan2(ky, kx);
+      }
+      if (pad) {
+        const rx = pad.axes[2] || 0, ry = pad.axes[3] || 0, rm = Math.hypot(rx, ry);
+        if (rm > 0.7 && this.rsMag < 0.45) kdir = Math.atan2(ry, rx);
+        this.rsMag = rm;
+      }
+      if (kdir != null) this.queue.push([BTN.KNOCK, 0, Math.round((((kdir / (2 * Math.PI)) % 1) + 1) % 1 * 1000) / 1000]);
+      else if (this.touch.knock) {
+        if (Math.hypot(mx, my) > 0.3) this.queue.push([BTN.KNOCK, 0, Math.round((((Math.atan2(my, mx) / (2 * Math.PI)) % 1) + 1) % 1 * 1000) / 1000]);
+        else this.queue.push([BTN.KNOCK, 1, 0]);
+      }
+    }
+    this.touch.knock = false;
     this.tapped.clear(); this.touch.tap.fill(false);
     const ev = this.queue;
     this.queue = [];
@@ -141,6 +168,7 @@ export function controlsHelp(layoutId) {
     ['Shoot (hold for power, stick aims)  ·  Teammate pressure', k(BTN.SHOOT), '□'],
     ['Through ball  ·  + L1 chipped  ·  Keeper rush', k(BTN.THROUGH), '△'],
     ['Switch player  ·  + ✕ one-two', k(BTN.SWITCH), 'L1'],
+    ['Knock it ahead and run onto it', (L.knock ? [L.knock.up, L.knock.left, L.knock.down, L.knock.right].map((c) => c[0].replace('Key', '').replace('Arrow', '')).join(' ') : ''), 'R stick flick'],
     ['Sprint', k(BTN.SPRINT), 'R1'],
     ['Pause', 'Esc / P', 'Options'],
   ];

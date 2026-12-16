@@ -20,7 +20,7 @@ function makePlayer(id, team, idx, pd, form) {
     id, team, idx, name: pd.name, num: pd.num, pos: pd.pos, role: pd.role, a: { ...pd.a },
     home: { fx: form[1], fy: form[2] },
     x: 0, y: 0, vx: 0, vy: 0, face: 0, dvx: 0, dvy: 0, sprint: false,
-    stamina: 1, state: 'normal', stateT: 0, kickCd: 0, tackleCd: 0, shieldN: 0, slowT: 0, jumpT: 0, jumpT0: 0.45, headT: 0,
+    stamina: 1, state: 'normal', stateT: 0, kickCd: 0, tackleCd: 0, shieldN: 0, burstT: 0, slowT: 0, jumpT: 0, jumpT0: 0.45, headT: 0,
     anim: ANIM.IDLE, animT: 0, runPhase: 0, touchPhase: 0, touchExt: 0, sprintT: 0, kickKind: 0,
     pending: null, buffer: null, runTo: null, runT: 0, runTarget: null, decT: 0, possT: 0, holdT: 0,
     savePlan: null, smother: null, diveDir: 0, diveH: 0, diveDur: 0, diveEl: 0, slideHit: false, humanCtl: false, dribbleSprint: false, spot: null,
@@ -112,7 +112,7 @@ export class Match {
     if (this.setPieceT > 0) this.setPieceT -= DT;
     if (this.offside && (this.offside.t -= DT) <= 0) this.offside = null;
     for (const p of this.players) {
-      p.kickCd -= DT; p.tackleCd -= DT; p.slowT -= DT; p.animT -= DT; p.jumpT -= DT; if (p.headT > 0) p.headT -= DT;
+      p.kickCd -= DT; p.tackleCd -= DT; p.slowT -= DT; if (p.burstT > 0) p.burstT -= DT; p.animT -= DT; p.jumpT -= DT; if (p.headT > 0) p.headT -= DT;
       if (p.runT > 0) p.runT -= DT;
       if (p.runTo) { p.runTo.t -= DT; if (p.runTo.t <= 0) p.runTo = null; }
       if (p.buffer) { p.buffer.ttl -= DT; if (p.buffer.ttl <= 0) p.buffer = null; }
@@ -200,6 +200,11 @@ export class Match {
     for (const e of inp.ev || []) {
       const [btn, kind, power = 0] = e;
       if (btn === BTN.SWITCH) { if (kind === 0) this.switchCursor(t); continue; }
+      if (btn === BTN.KNOCK) {
+        const c = this.players[T.cursor];
+        if (owner && owner.id === c.id && this.phase === PHASE.PLAY) act.knockOn(this, c, kind === 1 ? c.face : power * Math.PI * 2);
+        continue;
+      }
       if (btn > BTN.THROUGH) continue;
       const c = this.players[T.cursor];
       // A button pressed while defending (holding ✕ to press, say) does nothing when it's let go
@@ -536,6 +541,14 @@ export class Match {
   // --- Receiving and cursor management -------------------------------------------------------
   // A pass is locked onto its receiver: each tick he is sent to the earliest point on the ball's
   // path he can reach comfortably, and teammates leave it to him. Opponents can still cut it out.
+  // Can the opposition keeper get to path point s (in his box) before the ball does?
+  keeperFirst(team, s) {
+    const O = this.teams[1 - team];
+    const gk = O.keeper >= 0 ? this.players[O.keeper] : null;
+    if (!gk || gk.state !== 'normal' || !ai.inOwnBox(O, s.x, s.y)) return false;
+    return Math.max(0, Math.hypot(s.x - gk.x, s.y - gk.y) - 1.2) / (ai.sprintSpeed(gk) * 0.95) + 0.2 <= s.t + 0.15;
+  }
+
   updateReceiver() {
     const r = this.recv;
     if (!r) return;
@@ -552,7 +565,8 @@ export class Match {
       for (const s of path) {
         if (s.z > 1.7) continue;
         if (ahead != null && (s.x - ahead) * dir < 0) continue;
-        if (Math.hypot(s.x - p.x, s.y - p.y) - 0.45 <= speed * Math.max(0, s.t - 0.12)) return s;
+        const dd = Math.hypot(s.x - p.x, s.y - p.y);
+        if (dd - 0.45 <= speed * Math.max(0, s.t - 0.12) || dd < 0.7) return s; // or it's at his feet
       }
       return null;
     };
@@ -657,6 +671,7 @@ export class Match {
     if (vz > 0 && b.z < 0.02) b.z = 0.02;
     b.spin = info.spin || 0;
     b.back = info.back || 0; // backspin: pace lost at the first bounce
+    b.drag = info.drag || 0; // a soft knock-on slows faster than a pass
     b.lastTouch = p.id; b.lastTeam = p.team;
     b.receiver = info.receiver ?? -1;
     b.cross = null;
@@ -709,7 +724,7 @@ export class Match {
     const b = this.ball;
     if (this.checkOffsideTouch(p)) return;
     const T = this.teams[p.team];
-    b.owner = p.id; p.shieldN = 0;
+    b.owner = p.id; p.shieldN = 0; b.drag = 0;
     b.hands = hands || (p.role === 'GK' && ai.inOwnBox(T, b.x, b.y) && b.lastTeam !== p.team);
     b.receiver = -1; b.vz = 0; b.inNet = 0; b.cross = null;
     b.lastTouch = p.id; b.lastTeam = p.team;
@@ -843,6 +858,7 @@ export class Match {
         p.vx = Math.cos(p.face) * ns; p.vy = Math.sin(p.face) * ns;
       } else {
         dvx *= fatigue; dvy *= fatigue;
+        if (p.burstT > 0) { dvx *= 1.08; dvy *= 1.08; } // knocked it on: a burst to get onto it
         const ax = dvx - p.vx, ay = dvy - p.vy;
         const al = Math.hypot(ax, ay);
         const braking = p.vx * ax + p.vy * ay < 0;
@@ -1004,6 +1020,7 @@ export class Match {
       // Shots at a keeper are settled by his save plan, not by simple contact.
       if (gkHands && Math.hypot(b.vx, b.vy) > 12 && b.vx * -T.dir > 0 && b.lastTeam !== p.team) continue;
       let reach = gkHands ? 1.1 : 0.72;
+      if (b.receiver === p.id && !gkHands) reach += 0.2; // expecting it: he stretches for it
       // Cutting out a pass: an opponent of the passer (not a keeper) has less of the ball to aim a
       // foot at the quicker it's moving.
       if (!gkHands && b.receiver >= 0 && this.players[b.receiver].team !== p.team) {
@@ -1045,6 +1062,8 @@ export class Match {
     if (!r || !r.urgent || r.id !== p.id || !r.pt) return false;
     const sp = Math.hypot(b.vx, b.vy);
     if (sp < 4) return false;
+    // Not if the keeper would get to where he's meeting it first: take it now.
+    if (this.keeperFirst(p.team, r.pt)) return false;
     return ((r.pt.x - b.x) * b.vx + (r.pt.y - b.y) * b.vy) / sp > 2.5;
   }
 

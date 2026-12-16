@@ -137,6 +137,7 @@ body.touch canvas { touch-action: none; }
 .tp-btn.tp-sh { width: 76px; height: 48px; border-radius: 14px; font-size: 16px; right: calc(max(14px, env(safe-area-inset-right)) + 212px); }
 .tp-btn.r1 { bottom: max(18px, env(safe-area-inset-bottom)); }
 .tp-btn.l1 { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 62px); }
+.tp-btn.knock { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 124px); font-size: 22px; }
 .tp-pause {
   position: absolute; top: max(48px, env(safe-area-inset-top)); right: max(14px, env(safe-area-inset-right));
   width: 48px; height: 40px; padding: 0; pointer-events: auto; touch-action: none; border-radius: 10px;

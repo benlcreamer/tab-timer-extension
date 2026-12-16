@@ -32,7 +32,7 @@ export function stepBall(b, dt = DT) {
     b.z = 0; b.vz = 0; b.spin = 0;
     const sp = Math.hypot(b.vx, b.vy);
     if (sp > 0) {
-      const ns = sp * Math.exp(-ROLL_K * dt) - ROLL_C * dt;
+      const ns = sp * Math.exp(-ROLL_K * dt) - (ROLL_C + (b.drag || 0)) * dt; // drag: a soft touch dies quickly
       if (ns < STOP_SPEED) { b.vx = 0; b.vy = 0; } else { b.vx *= ns / sp; b.vy *= ns / sp; }
       b.x += b.vx * dt; b.y += b.vy * dt;
     }
@@ -42,7 +42,7 @@ export function stepBall(b, dt = DT) {
 
 // Predicted free-ball path: samples every `every` ticks for `seconds`.
 export function predictPath(ball, seconds = 2.5, every = 3) {
-  const b = { x: ball.x, y: ball.y, z: ball.z, vx: ball.vx, vy: ball.vy, vz: ball.vz, spin: ball.spin || 0, back: ball.back || 0 };
+  const b = { x: ball.x, y: ball.y, z: ball.z, vx: ball.vx, vy: ball.vy, vz: ball.vz, spin: ball.spin || 0, back: ball.back || 0, drag: ball.drag || 0 };
   const out = [{ x: b.x, y: b.y, z: b.z, t: 0 }];
   const n = Math.round(seconds / DT);
   for (let i = 1; i <= n; i++) {
@@ -61,6 +61,14 @@ export function groundSpeedFor(d, va) {
     v0 = va + ROLL_K * d + ROLL_C * T;
   }
   return v0;
+}
+
+// How far a ground ball launched at v0 has rolled after t seconds (it stops, it stays).
+export function groundDist(v0, t) {
+  const ck = ROLL_C / ROLL_K;
+  const tStop = Math.log((v0 + ck) / ck) / ROLL_K;
+  const tt = Math.min(t, tStop);
+  return ((v0 + ck) / ROLL_K) * (1 - Math.exp(-ROLL_K * tt)) - ck * tt;
 }
 
 // Time a ground ball launched at v0 needs to travel d (Infinity if it stops first).

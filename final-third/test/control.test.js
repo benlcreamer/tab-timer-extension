@@ -984,3 +984,54 @@ test('your teammate nearest the ball closes a CPU carrier down in midfield inste
   }
   assert.ok(engaged >= 6, `got within tackling range ${engaged}/8`);
 });
+
+test('knocking it on (right stick): a short push he runs onto quicker, but anyone can take it meanwhile', () => {
+  const run = (knock, defender) => {
+    const m = scene([true, false]);
+    const T = m.teams[0], dir = T.dir, c = m.players[T.players[9]];
+    c.x = -dir * 20; c.y = 0; c.face = dir > 0 ? 0 : Math.PI; give(m, c); T.cursor = c.id;
+    if (defender) { const d = m.players[m.teams[1].players[3]]; d.x = c.x + dir * 12; d.y = 0; }
+    const spr = 1 << BTN.SPRINT;
+    for (let i = 0; i < 60; i++) m.step([{ mx: dir, my: 0, held: spr, ev: [] }, N]);
+    const x0 = c.x;
+    let maxGap = 0, back = -1, lost = false;
+    for (let i = 0; i < 90; i++) {
+      m.step([{ mx: dir, my: 0, held: spr, ev: knock && i === 0 ? [[BTN.KNOCK, 0, dir > 0 ? 0 : 0.5]] : [] }, N]);
+      if (m.ball.owner < 0) maxGap = Math.max(maxGap, (m.ball.x - c.x) * dir);
+      if (m.ball.owner >= 0 && m.players[m.ball.owner].team === 1) { lost = true; break; }
+      if (knock && back < 0 && i > 2 && m.ball.owner === c.id) back = i / 60;
+    }
+    return { dist: (c.x - x0) * dir, maxGap, back, lost };
+  };
+  const plain = run(false), k = run(true);
+  assert.ok(k.maxGap > 1.2 && k.maxGap < 3.5, `ball up to ${k.maxGap.toFixed(1)} m ahead`);
+  assert.ok(k.back > 0 && k.back < 1.6, `back at his feet after ${k.back} s`);
+  assert.ok(k.dist > plain.dist + 0.5, `${k.dist.toFixed(1)} m in 1.5 s against ${plain.dist.toFixed(1)} m dribbling`);
+  assert.ok(run(true, true).lost, 'knocked into a defender coming the other way, he loses it');
+});
+
+test('a through ball to the striker through the middle is his, not the keeper\'s', () => {
+  let mine = 0, keeper = 0;
+  for (let seed = 1; seed <= 10; seed++) {
+    const m = new Match({ home: 'arf', away: 'lvh', minutes: 10, difficulty: 1, humans: [true, false], seed });
+    m.phase = PHASE.PLAY; m.restart = null;
+    const dir = m.teams[0].dir;
+    for (const p of m.players) {
+      if (p.role === 'GK') { p.x = -m.teams[p.team].dir * (PITCH.HL - 1.5); p.y = 0; continue; }
+      if (p.team === 0) { p.x = -dir * 30; p.y = (p.idx - 5) * 4; } else { p.x = dir * (p.role === 'DEF' ? 22 : 10); p.y = (p.idx - 5) * 5; }
+      p.vx = p.vy = 0;
+    }
+    const T = m.teams[0], me = m.players[T.players[6]], r = m.players[T.players[9]];
+    me.x = 0; me.y = 4; me.face = Math.atan2(0, dir); give(m, me); T.cursor = me.id;
+    r.x = dir * 20; r.y = (seed % 3 - 1) * 2; r.vx = dir * 6;
+    m.step([{ mx: dir, my: 0, held: 0, ev: [[BTN.THROUGH, 0, 0]] }, N]);
+    m.step([{ mx: dir, my: 0, held: 0, ev: [[BTN.THROUGH, 1, 0.45]] }, N]);
+    for (let i = 0; i < 400; i++) {
+      m.step([N, N]);
+      if (m.phase !== PHASE.PLAY) break;
+      const b = m.ball;
+      if (b.owner >= 0 && b.owner !== me.id) { const o = m.players[b.owner]; if (o.team === 0) mine++; else if (o.role === 'GK') keeper++; break; }
+    }
+  }
+  assert.ok(mine >= 7 && keeper <= 2, `striker ${mine}/10, keeper ${keeper}/10`);
+});

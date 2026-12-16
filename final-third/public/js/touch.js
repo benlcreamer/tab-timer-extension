@@ -22,6 +22,7 @@ export class TouchPad {
       <div class="tp-face">${FACE.map((f) => `<button class="tp-btn ${f.cls}" data-b="${f.b}" aria-label="${f.name}">${f.label}</button>`).join('')}</div>
       <button class="tp-btn tp-sh l1" data-b="${BTN.SWITCH}" aria-label="Switch player">L1</button>
       <button class="tp-btn tp-sh r1" data-b="${BTN.SPRINT}" aria-label="Sprint">R1</button>
+      <button class="tp-btn tp-sh knock" aria-label="Knock the ball ahead">⇥</button>
       <button class="tp-pause" aria-label="Pause">❚❚</button>
       <div class="tp-rotate">Turn your phone sideways for a wider view</div>`;
     document.body.appendChild(el);
@@ -71,6 +72,7 @@ export class TouchPad {
       for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) btn.addEventListener(t, up);
       btn.addEventListener('contextmenu', (e) => e.preventDefault());
     }
+    el.querySelector('.knock').addEventListener('pointerdown', (e) => { input.touch.knock = true; e.preventDefault(); });
     el.querySelector('.tp-pause').addEventListener('pointerdown', (e) => { input.pauseRequested = true; e.preventDefault(); });
 
     // Turn on for touch devices, or the first time someone touches the screen.

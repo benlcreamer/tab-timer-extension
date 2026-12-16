@@ -3,7 +3,7 @@
 
 import { PITCH, PHYS, ANIM, BTN, CHARGE_FULL, DT } from '../constants.js';
 import { clamp, angDiff, normAng, gauss, segDist } from '../util.js';
-import { groundSpeedFor, groundTimeFor, airSpeedFor, airTimeFor, launchVz } from './physics.js';
+import { groundSpeedFor, groundTimeFor, groundDist, airSpeedFor, airTimeFor, launchVz } from './physics.js';
 
 const { HL, HW, GOAL_HW } = PITCH;
 const G = PHYS.G;
@@ -194,20 +194,23 @@ export const THROUGH_EXTRA = 2.5;
 // Never slower than a pass to his feet plus THROUGH_EXTRA, so △ always leaves the foot quicker
 // than ✕ to the same man; if that beats him to the spot he takes it in his stride further on.
 // How far a ball played from (sx, sy) through pt can run before it crosses a touchline or byline.
-function roomAlong(sx, sy, pt) {
+function roomAlong(sx, sy, pt, touchOnly = false) {
   const dx = pt.x - sx, dy = pt.y - sy, d = Math.hypot(dx, dy) || 1;
   const ux = dx / d, uy = dy / d;
   let t = Infinity;
-  if (ux > 1e-6) t = Math.min(t, (HL - sx) / ux); else if (ux < -1e-6) t = Math.min(t, (-HL - sx) / ux);
+  if (!touchOnly) { if (ux > 1e-6) t = Math.min(t, (HL - sx) / ux); else if (ux < -1e-6) t = Math.min(t, (-HL - sx) / ux); }
   if (uy > 1e-6) t = Math.min(t, (HW - sy) / uy); else if (uy < -1e-6) t = Math.min(t, (-HW - sy) / uy);
   return t;
 }
 
 // Never so hard that, if he doesn't get to it, it runs out of play: it would stop short of the line.
+// Never so hard that, if he doesn't get to it, it runs out over a touchline: it would stop short
+// of the line. (Toward the byline the danger is the keeper, which the receiver allows for.)
 function throughV0(m, mate, sx, sy, pt) {
   const raw = throughV0Raw(m, mate, sx, sy, pt);
-  const cap = Math.min(30, groundSpeedFor(Math.max(1, roomAlong(sx, sy, pt) - 1.5), 0));
-  return Math.min(cap, raw);
+  const d = Math.hypot(pt.x - sx, pt.y - sy);
+  const beyond = Math.max(1, roomAlong(sx, sy, pt, true) - d - 1.5);
+  return Math.min(raw, 30, groundSpeedFor(d + beyond, 0));
 }
 
 function throughV0Raw(m, mate, sx, sy, pt) {
@@ -745,6 +748,44 @@ export function resolveSmother(m, gk) {
     if (b.owner >= 0) m.releaseBall(gk, Math.cos(a) * sp, Math.sin(a) * sp, 0); else { b.vx = Math.cos(a) * sp; b.vy = Math.sin(a) * sp; }
     c.kickCd = Math.max(c.kickCd, 0.4);
   }
+}
+
+// Knock it on (right stick): a short push into space ahead to run onto at full pace. He's
+// quicker without the ball at his feet and gets a burst for a moment, but until he catches it
+// up the ball is loose and anyone can take it. The better the dribbler, the truer the touch.
+export const KNOCK_DRAG = 4;
+export function knockOn(m, p, ang) {
+  const b = m.ball;
+  if (b.owner !== p.id || b.hands || p.pending || p.state !== 'normal') return false;
+  const sp = Math.hypot(p.vx, p.vy);
+  // Pace for the gap: a soft touch that dies quickly on the grass (extra drag), so at its widest
+  // the ball is about 1.5 m ahead from a standing start and 2.3 m at a sprint, and he's back on it
+  // within about a second, running at full pace (and his burst) behind it.
+  const err = (100 - p.a.dri) * 0.0025;
+  const gap = (1.5 + Math.min(sp, 10) * 0.08) * (1 + gauss(m.rand) * err);
+  const vr = sprintOf(p) * 1.05;
+  const maxGap = (v0) => {
+    let v = v0, x = 0, best = 0;
+    for (let t = 0; t < 3 && v > 0; t += 0.02) {
+      v = v * Math.exp(-PHYS.ROLL_K * 0.02) - (PHYS.ROLL_C + KNOCK_DRAG) * 0.02;
+      x += Math.max(0, v) * 0.02;
+      const tt = t + 0.02;
+      const run = tt < 0.6 ? sp * tt + (vr - sp) * tt * tt / 1.2 : sp * 0.6 + (vr - sp) * 0.3 + vr * (tt - 0.6);
+      best = Math.max(best, x - run);
+    }
+    return best;
+  };
+  let lo = Math.max(sp, 3), hi = 30;
+  for (let i = 0; i < 18; i++) { const mid = (lo + hi) / 2; if (maxGap(mid) < gap) lo = mid; else hi = mid; }
+  const v0 = lo;
+  const a = ang + gauss(m.rand) * err;
+  m.kickBall(p, Math.cos(a) * v0, Math.sin(a) * v0, 0, { receiver: p.id, kind: 'knock', noOffside: true, drag: KNOCK_DRAG });
+  p.kickCd = 0.25;
+  p.face = a;
+  p.burstT = 0.9;
+  p.animT = 0.15;
+  m.emit('touch');
+  return true;
 }
 
 export function startSlide(m, p, ang) {
