@@ -1213,3 +1213,24 @@ test('winning the ball back: the button you won it with needs a fresh press befo
   for (let i = 0; i < 90 && !shot; i++) m.step([N, N]);
   assert.ok(shot, 'first-time shot from a teammate\'s pass still fires');
 });
+
+test('after a knock-on he stays locked to the ball and collects it, even sprinting with the stick held', () => {
+  let got = 0, overran = 0, n = 0;
+  for (const off of [0, 0.6, -0.6, 1.1, -1.1]) for (let seed = 1; seed <= 4; seed++) {
+    const m = scene([true, false], seed);
+    const T = m.teams[0], dir = T.dir, c = m.players[T.players[9]];
+    c.x = -dir * 15; c.y = 0; c.face = dir > 0 ? 0 : Math.PI; give(m, c); T.cursor = c.id;
+    const fwd = dir > 0 ? 0 : Math.PI, k = fwd + off;
+    const inp = (ev) => ({ mx: Math.cos(k), my: Math.sin(k), held: 1 << BTN.SPRINT, ev });
+    for (let i = 0; i < 50; i++) m.step([{ mx: Math.cos(fwd), my: Math.sin(fwd), held: 1 << BTN.SPRINT, ev: [] }, N]);
+    m.step([inp([[BTN.KNOCK, 0, Math.round((((k / (2 * Math.PI)) % 1) + 1) % 1 * 1000) / 1000]]), N]);
+    let ahead = false;
+    for (let i = 0; i < 150 && m.ball.owner !== c.id; i++) {
+      m.step([inp([]), N]);
+      if ((c.x - m.ball.x) * Math.cos(k) + (c.y - m.ball.y) * Math.sin(k) > 1) ahead = true;
+    }
+    n++; if (m.ball.owner === c.id) got++; if (ahead) overran++;
+  }
+  assert.equal(got, n, `collected ${got}/${n}`);
+  assert.equal(overran, 0, `ran past it ${overran}/${n}`);
+});

@@ -834,6 +834,7 @@ export function knockOn(m, p, ang) {
   p.kickCd = 0.25;
   p.face = a;
   p.burstT = 0.9;
+  p.knockLock = 3; // locked to it until he has it back (see Match.applyHuman)
   m.emit('touch');
   return true;
 }

@@ -20,7 +20,7 @@ function makePlayer(id, team, idx, pd, form) {
     id, team, idx, name: pd.name, num: pd.num, pos: pd.pos, role: pd.role, a: { ...pd.a },
     home: { fx: form[1], fy: form[2] },
     x: 0, y: 0, vx: 0, vy: 0, face: 0, dvx: 0, dvy: 0, sprint: false,
-    stamina: 1, state: 'normal', stateT: 0, kickCd: 0, tackleCd: 0, shieldN: 0, burstT: 0, slowT: 0, jumpT: 0, jumpT0: 0.45, headT: 0,
+    stamina: 1, state: 'normal', stateT: 0, kickCd: 0, tackleCd: 0, shieldN: 0, burstT: 0, knockLock: 0, slowT: 0, jumpT: 0, jumpT0: 0.45, headT: 0,
     anim: ANIM.IDLE, animT: 0, animDur: 0.3, runPhase: 0, touchPhase: 0, touchExt: 0, sprintT: 0, kickKind: 0, kickFoot: 1, kickVis: -1,
     pending: null, buffer: null, runTo: null, runT: 0, runTarget: null, decT: 0, possT: 0, holdT: 0,
     savePlan: null, smother: null, walkOff: null, diveDir: 0, diveH: 0, diveDur: 0, diveEl: 0, slideHit: false, humanCtl: false, dribbleSprint: false, spot: null,
@@ -112,7 +112,7 @@ export class Match {
     if (this.setPieceT > 0) this.setPieceT -= DT;
     if (this.offside && (this.offside.t -= DT) <= 0) this.offside = null;
     for (const p of this.players) {
-      p.kickCd -= DT; p.tackleCd -= DT; p.slowT -= DT; if (p.burstT > 0) p.burstT -= DT; p.animT -= DT; p.jumpT -= DT; if (p.headT > 0) p.headT -= DT;
+      p.kickCd -= DT; p.tackleCd -= DT; p.slowT -= DT; if (p.burstT > 0) p.burstT -= DT; if (p.knockLock > 0) p.knockLock -= DT; p.animT -= DT; p.jumpT -= DT; if (p.headT > 0) p.headT -= DT;
       if (p.runT > 0) p.runT -= DT;
       if (p.runTo) { p.runTo.t -= DT; if (p.runTo.t <= 0) p.runTo = null; }
       if (p.buffer) { p.buffer.ttl -= DT; if (p.buffer.ttl <= 0) p.buffer = null; }
@@ -316,6 +316,13 @@ export class Match {
       ai.receive(this, c, this.receiverPoint(c, ml > 0.2 ? mx : 0, ml > 0.2 ? my : 0));
       return;
     }
+    // Knocked it on: he's locked to the ball until it's back at his feet (or someone else touches
+    // it). Whatever the stick says, he can't run past it; the stick only nudges him to one side.
+    if (b.owner < 0 && c.knockLock > 0 && b.lastTouch === c.id) {
+      const pt = this.looseTarget(c) || { x: b.x, y: b.y, t: 0 };
+      this.chaseBall(c, pt, sprint, ml > 0.2 ? [mx, my] : null);
+      return;
+    }
     // Loose ball: point him at it (or leave the stick if he's the one closest to it) and he locks
     // on, running to the first point he can get it at chest height or below and bringing it down.
     if (b.owner < 0 && !b.hands && (b.receiver < 0 || this.players[b.receiver].team !== t)) {
@@ -341,6 +348,34 @@ export class Match {
     if (ml < 0.15 && b.owner < 0 && (b.receiver === c.id || (c.runTo && c.runTo.t > 0))) { c.humanCtl = false; return; }
     c.dvx = mx * speed; c.dvy = my * speed;
     c.sprint = sprint && ml > 0.2;
+  }
+
+  // Run down a ball without overtaking it. Far off: head for where he'll meet it (at a sprint if
+  // asked). Close: match the ball's own pace and close on it gently, so a ball that slows doesn't
+  // leave him running on past it.
+  chaseBall(c, pt, sprint, nudge) {
+    const b = this.ball;
+    const db = Math.hypot(b.x - c.x, b.y - c.y);
+    let vx, vy;
+    if (db > 2.6) {
+      const d = Math.hypot(pt.x - c.x, pt.y - c.y) || 1e-3;
+      const need = d / Math.max(0.15, (pt.t || 0) - 0.05);
+      const sp = sprint ? ai.sprintSpeed(c) * (c.burstT > 0 ? 1 : 1) : Math.min(ai.sprintSpeed(c), Math.max(need, ai.jogSpeed(c)));
+      vx = ((pt.x - c.x) / d) * sp; vy = ((pt.y - c.y) / d) * sp;
+    } else {
+      const close = clamp(db * 2.2, 0.6, 3.2);
+      vx = b.vx + ((b.x - c.x) / (db || 1)) * close;
+      vy = b.vy + ((b.y - c.y) / (db || 1)) * close;
+      const l = Math.hypot(vx, vy), cap = ai.sprintSpeed(c) * 1.05;
+      if (l > cap) { vx *= cap / l; vy *= cap / l; }
+    }
+    if (nudge) { // sideways only, a little
+      const l = Math.hypot(vx, vy) || 1, ux = vx / l, uy = vy / l;
+      const side = -uy * nudge[0] + ux * nudge[1];
+      vx += -uy * side * 0.6; vy += ux * side * 0.6;
+    }
+    c.dvx = vx; c.dvy = vy;
+    c.sprint = Math.hypot(vx, vy) > ai.jogSpeed(c);
   }
 
   // L1 on the ball: the teammate in the direction you're facing (or pushing the stick) sprints
@@ -776,6 +811,7 @@ export class Match {
     if (this.checkOffsideTouch(p)) return;
     const T = this.teams[p.team];
     b.owner = p.id; p.shieldN = 0; b.drag = 0;
+    for (const q of this.players) q.knockLock = 0;
     b.hands = hands || (p.role === 'GK' && ai.inOwnBox(T, b.x, b.y) && b.lastTeam !== p.team);
     b.receiver = -1; b.vz = 0; b.inNet = 0; b.cross = null;
     b.lastTouch = p.id; b.lastTeam = p.team;
