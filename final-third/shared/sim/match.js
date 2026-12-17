@@ -323,25 +323,23 @@ export class Match {
       this.chaseBall(c, pt, sprint, ml > 0.2 ? [mx, my] : null);
       return;
     }
-    // Loose ball: point him at it (or leave the stick if he's the one closest to it) and he locks
-    // on, running to the first point he can get it at chest height or below and bringing it down.
+    // Loose ball. Near him (within 8 m) or one he's the nearest of his side to: he's locked onto
+    // it whatever the stick says (the stick only nudges him to one side), running to the first
+    // point he can get it at chest height or below without running past it. An opposition pass
+    // going near him he goes for if you point him at it (or leave the stick and he's the one to
+    // get there).
     if (b.owner < 0 && !b.hands && (b.receiver < 0 || this.players[b.receiver].team !== t)) {
       const pt = this.looseTarget(c);
       if (pt) {
-        const d = Math.hypot(pt.x - c.x, pt.y - c.y);
+        const loose = b.receiver < 0;
+        const near = Math.hypot(b.x - c.x, b.y - c.y) < 8 || this.chaser[t] === c.id;
+        if (loose && near) { this.chaseBall(c, pt, sprint, ml > 0.2 ? [mx, my] : null); return; }
         const toPt = Math.atan2(pt.y - c.y, pt.x - c.x), toBall = Math.atan2(b.y - c.y, b.x - c.x);
         const sa = Math.atan2(my, mx);
         const want = ml > 0.2
           ? Math.min(Math.abs(angDiff(sa, toPt)), Math.abs(angDiff(sa, toBall))) < 1.0
           : this.autoLoose(t, c, pt);
-        if (want) {
-          if (d < 0.25) { c.dvx = 0; c.dvy = 0; return; }
-          const need = d / Math.max(0.15, pt.t - 0.08);
-          const sp = sprint ? ai.sprintSpeed(c) : Math.min(ai.sprintSpeed(c), Math.max(need, ai.jogSpeed(c) * 0.8));
-          c.dvx = (pt.x - c.x) / d * sp; c.dvy = (pt.y - c.y) / d * sp;
-          c.sprint = sp > ai.jogSpeed(c);
-          return;
-        }
+        if (want) { this.chaseBall(c, pt, sprint, null); return; }
       }
     }
     // Other balls aimed at him (crosses, runs in behind): hands-off until the stick is touched.
@@ -363,7 +361,7 @@ export class Match {
       const sp = sprint ? ai.sprintSpeed(c) * (c.burstT > 0 ? 1 : 1) : Math.min(ai.sprintSpeed(c), Math.max(need, ai.jogSpeed(c)));
       vx = ((pt.x - c.x) / d) * sp; vy = ((pt.y - c.y) / d) * sp;
     } else {
-      const close = clamp(db * 2.2, 0.6, 3.2);
+      const close = clamp(db * 3, 1.5, sprint ? 5.5 : 4.5); // brisk enough to beat a challenger to it
       vx = b.vx + ((b.x - c.x) / (db || 1)) * close;
       vy = b.vy + ((b.y - c.y) / (db || 1)) * close;
       const l = Math.hypot(vx, vy), cap = ai.sprintSpeed(c) * 1.05;

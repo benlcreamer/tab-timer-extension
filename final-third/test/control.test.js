@@ -1234,3 +1234,20 @@ test('after a knock-on he stays locked to the ball and collects it, even sprinti
   assert.equal(got, n, `collected ${got}/${n}`);
   assert.equal(overran, 0, `ran past it ${overran}/${n}`);
 });
+
+test('your player locks onto a loose ball near him even with the stick held away from it', () => {
+  let got = 0;
+  for (let seed = 1; seed <= 10; seed++) {
+    const m = scene([true, false], seed);
+    const T = m.teams[0], c = m.players[T.players[6]];
+    c.x = 0; c.y = 0; T.cursor = c.id;
+    const a = seed * 0.63, va = seed * 1.7;
+    Object.assign(m.ball, { owner: -1, hands: false, x: Math.cos(a) * 5, y: Math.sin(a) * 5, z: 0, vx: Math.cos(va) * 4, vy: Math.sin(va) * 4, vz: 0, lastTeam: 1, lastTouch: m.teams[1].players[5], receiver: -1 });
+    for (let i = 0; i < 240 && m.ball.owner < 0 && m.phase === PHASE.PLAY; i++) {
+      const away = Math.atan2(m.ball.y - c.y, m.ball.x - c.x) + Math.PI;
+      m.step([{ mx: Math.cos(away), my: Math.sin(away), held: 0, ev: [] }, N]);
+    }
+    if (m.ball.owner === c.id) got++;
+  }
+  assert.ok(got >= 9, `collected ${got}/10 with the stick pointing away`);
+});
